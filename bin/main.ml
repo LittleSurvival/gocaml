@@ -6,7 +6,16 @@ let select m =
 let optimize = ref false
 let dest = ref None
 let files = ref []
+let packages = ref []
+let source_package spec =
+  match String.index_opt spec '=' with
+  | Some pos when pos>0 && pos<String.length spec-1 ->
+      let path = String.sub spec 0 pos in
+      let file = String.sub spec (pos+1) (String.length spec-pos-1) in
+      packages := (path,file) :: !packages
+  | _ -> raise (Arg.Bad "--package requires IMPORTPATH=FILE.go")
 let options = [
+  "--package", Arg.String source_package, "IMPORTPATH=FILE.go Compile an imported source file (repeatable)";
   "--check", Arg.Unit (fun () -> select Check), " Parse and check a Go package";
   "--emit-llvm", Arg.Unit (fun () -> select Llvm), " Emit verified textual LLVM IR";
   "-S", Arg.Unit (fun () -> select Assembly), " Emit assembly";
@@ -100,7 +109,7 @@ let compile () =
   if !mode=Check && !dest<>None then failwith "--check cannot produce an output file";
   let errors = ref false in
   let seen = Hashtbl.create 16 in
-  let inputs = List.filter_map (fun file ->
+  let parse file =
     let path = Unix.realpath file in
     if Hashtbl.mem seen path then
       Diagnostic.error {file;line=1;column=1} "duplicate input file";
@@ -110,9 +119,12 @@ let compile () =
     | Error diagnostics ->
         errors := true;
         List.iter (fun (at,msg) -> prerr_endline (Diagnostic.format at msg)) diagnostics;
-        None) (List.rev !files) in
+        None in
+  let inputs = List.filter_map parse (List.rev !files) in
+  let packages = List.filter_map (fun (path,file) ->
+    Option.map (fun f -> path,f) (parse file)) (List.rev !packages) in
   if !errors then exit 1;
-  let program = Sema.compile ~executable:(!mode<>Check) inputs |> Erase.program in
+  let program = Sema.compile ~packages ~executable:(!mode<>Check) inputs |> Erase.program in
   Verify.check program;
   if !mode<>Check then emit program
 

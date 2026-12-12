@@ -29,6 +29,7 @@ and expr_kind =
   | NamedLit of ident * (expr option * expr) list
   | StructLit of typ * (expr option * expr) list
   | MapLit of typ * (expr option * expr) list
+  | ElidedLit of (expr option * expr) list
   | FuncLit of func
   | Paren of expr
 

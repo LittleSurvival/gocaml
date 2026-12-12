@@ -21,6 +21,8 @@ let selector c (base:Ast.expr) =
 let bridge c at key args outputs =
   let inputs = List.map (fun (a:I.expr) -> a.ty) args in
   List.iter (fun t -> match I.underlying t with
+    | I.Array (_,elem) when not (T.scalar_element elem) ->
+        error at "passing struct arrays through the standard library ABI is unsupported"
     | I.Struct _ -> error at "passing local structs through the standard library ABI is unsupported"
     | I.UntypedNil -> error at "untyped nil at library boundary"
     | _ -> ()) (inputs @ outputs);

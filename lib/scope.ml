@@ -17,6 +17,7 @@ type context = {
   serial : int ref;
   literal : context -> Ast.func -> signature;
   outer : scope list;
+  sources : (string,string * scope) Hashtbl.t;
   bridges : I.func list ref;
   methods : (int * string, signature Lazy.t) Hashtbl.t;
   scopes : scope list;
@@ -74,6 +75,17 @@ let named_type c id =
       match List.assoc_opt id.it Term.types with
       | Some t -> t
       | None -> error id.at "unknown or unsupported type %s" id.it
+
+let source_member c path id =
+  match Hashtbl.find_opt c.sources path with
+  | None -> None
+  | Some (_,scope) ->
+      let first = Uchar.utf_decode_uchar (String.get_utf_8_uchar id.it 0) in
+      if Uucp.Gc.general_category first <> `Lu then
+        error id.at "cannot refer to unexported name %s.%s" path id.it;
+      match resolve {c with scopes=[scope]} id.at id.it with
+      | Some value -> Some value
+      | None -> error id.at "undefined name %s.%s" path id.it
 
 let fresh c ty global =
   incr c.serial;

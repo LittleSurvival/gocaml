@@ -60,6 +60,9 @@ let rec llvm_type = function
   | SliceTy _ -> "%slice"
   | Struct fields ->
       "{ " ^ String.concat ", " (List.map (fun (_,t) -> llvm_type t) fields) ^ " }"
+  | Array (_, Struct fields)
+    when not (List.for_all (fun (_,ty) -> integer ty || ty = Bool) fields) ->
+      invalid_arg "array struct fields must be integers or booleans"
   | Array (n, elem) -> sprintf "[%d x %s]" n (llvm_type elem)
   | Bool -> "i1"
   | String -> "%str"
@@ -428,18 +431,10 @@ let indexed_loop b count_limit visit =
 let array_loop b n visit =
   if n > 0 then indexed_loop b (string_of_int n) visit
 
-let compare_arrays b op ty lhs rhs =
-  let n, elem = array_type ty in
-  if n = 0 then string_of_bool (op = "==") else
-  let a = spill b ty lhs and c = spill b ty rhs in
+let compare_aggregate b op visit =
   let different = fresh b "different" and equal = fresh b "equal" in
   let join = fresh b "compared" in
-  array_loop b n (fun i ->
-    let x = element b ty a i and y = element b ty c i in
-    let same = temp b "icmp eq %s %s, %s" (llvm_type elem) x y in
-    let next = fresh b "same" in
-    branch b same next different;
-    start b next);
+  visit different;
   jump b equal;
   start b different;
   jump b join;
@@ -448,31 +443,39 @@ let compare_arrays b op ty lhs rhs =
   start b join;
   temp b "phi i1 [ %b, %%%s ], [ %b, %%%s ]" (op = "==") equal (op = "!=") different
 
-(* Compare fields in declaration order and ignore blank fields and padding.
-   Both aggregate operands stay alive until their last borrowed read. *)
-let compare_structs b op ty fields lhs rhs =
-  let different = fresh b "different" and equal = fresh b "equal" in
-  let join = fresh b "compared" in
+let compare_member b different ty x y =
+  let same = if ty = String then (
+    let cmp = temp b "call i32 @gc_compare(ptr %s, i64 %s, ptr %s, i64 %s)"
+      (data b x) (length b x) (data b y) (length b y) in
+    temp b "icmp eq i32 %s, 0" cmp)
+  else temp b "icmp eq %s %s, %s" (llvm_type ty) x y in
+  let next = fresh b "same" in
+  branch b same next different;
+  start b next
+
+(* Compare fields in declaration order, skipping blank fields and padding.
+   Nested array elements jump directly to the enclosing mismatch block. *)
+let compare_fields b different ty fields lhs rhs =
   List.iteri (fun index (name,t) ->
     if name <> "_" then (
       let x = field b ty lhs index and y = field b ty rhs index in
-      let same = if t = String then (
-        let cmp = temp b "call i32 @gc_compare(ptr %s, i64 %s, ptr %s, i64 %s)"
-          (data b x) (length b x) (data b y) (length b y) in
-        temp b "icmp eq i32 %s, 0" cmp)
-      else temp b "icmp eq %s %s, %s" (llvm_type t) x y in
-      let next = fresh b "next_field" in
-      branch b same next different;
-      start b next)
-  ) fields;
-  jump b equal;
-  start b different;
-  jump b join;
-  start b equal;
-  jump b join;
-  start b join;
-  let result = temp b "phi i1 [ %b, %%%s ], [ %b, %%%s ]"
-    (op = "==") equal (op = "!=") different in
+      compare_member b different t x y)
+  ) fields
+
+let compare_arrays b op ty lhs rhs =
+  let n, elem = array_type ty in
+  if n = 0 then string_of_bool (op = "==") else
+  let a = spill b ty lhs and c = spill b ty rhs in
+  compare_aggregate b op (fun different ->
+    array_loop b n (fun i ->
+      let x = element b ty a i and y = element b ty c i in
+      match elem with
+      | Struct fields -> compare_fields b different elem fields x y
+      | _ -> compare_member b different elem x y))
+
+let compare_structs b op ty fields lhs rhs =
+  let result = compare_aggregate b op (fun different ->
+    compare_fields b different ty fields lhs rhs) in
   release b (ty,lhs);
   release b (ty,rhs);
   result

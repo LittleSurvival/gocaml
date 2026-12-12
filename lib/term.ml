@@ -84,6 +84,11 @@ let constant at kind untyped v =
 (* All supported scalar types, including the predeclared ones, are named.
    An array can have an unnamed type even if its element type is named. *)
 let slice_type ty = match underlying ty with SliceTy _ -> true | _ -> false
+let scalar_element t = integer t || underlying t=Bool
+let array_element ty = scalar_element ty ||
+  match underlying ty with
+  | Struct fields -> List.for_all (fun (_,t) -> scalar_element t) fields
+  | _ -> false
 let element_type at ty = match underlying ty with
   | SliceTy t -> t
   | _ -> error at "expected slice, got %s" (name ty)
@@ -362,6 +367,7 @@ let slice at s lo hi limit =
       runtime {ty=s.kind; op=Slice(source,lo,hi)}
   | SliceTy _ -> runtime {ty=s.kind; op=View(source,lo,hi,limit)}
   | Array (n,elem) ->
+      if not (scalar_element elem) then error at "slicing arrays of structs is unsupported";
       (match source.op with
        | Load _ -> ()
        | _ -> error at "array is not addressable");

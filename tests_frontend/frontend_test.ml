@@ -76,6 +76,23 @@ let () =
    | [{it=Assign (_,_,[{it=ArrayLit (None,Named {it="int";_}, [None,_;Some _,_;Some _,_]);_}]);_};
       {it=Assign (_,_,[{it=Index ({it=ArrayLit (Some _,_,_);_},_);_}]);_}] -> ()
    | _ -> failwith "array literals and keys");
+  (match statements "x := [16]T{\n0: {a,b},\n1: {c,d},\n}; y := []T{{a,b},{}}" with
+   | [{it=Assign (_,_,[{it=ArrayLit (Some _,Named _,
+        [Some _,{at;it=ElidedLit [None,_;None,_]}; Some _,{it=ElidedLit [_;_];_}]);_}]);_};
+      {it=Assign (_,_,[{it=SliceLit (_, [None,{it=ElidedLit [_;_];_};None,{it=ElidedLit [];_}]);_}]);_}] ->
+       assert (at.line=4 && at.column=4)
+   | _ -> failwith "elided array and slice elements");
+  (match statements "m := map[Point][]Point{{X:1}:{{2,3},{4,5}}}" with
+   | [{it=Assign (_,_,[{it=MapLit (_,[Some {it=ElidedLit [Some _,_];_},
+       {it=ElidedLit [None,{it=ElidedLit [_;_];_}; None,{it=ElidedLit [_;_];_}];_}]);_}]);_}] -> ()
+   | _ -> failwith "elided map keys and nested values");
+  List.iter (fun body -> ignore (statements body))
+    ["x := [...]T{{A:1}, 4:{B:2}}"; "x := [][]T{{{1,2}}}";
+     "x := map[string][]int{\"x\":{1,2,3}}"; "x := NamedArray{{x,y}}"];
+  List.iter (fun expr -> expect_error ("package p\nvar x = " ^ expr))
+    ["{a,b}"; "f({a,b})"; "[]T{({a,b})}"; "[]T{{a,b}.A}"; "[]T{{1}:x}";
+     "struct{x T}{x:{}}"; "[]struct{x T}{{x:{}}}"; "map[K]V{{x}}";
+     "[]T{{,}}"; "[2]T{1:{a,b\n}}"; "[]T{{a,b},{c:d:1}}"];
   let f = parse "package p\ntype (A = [2]int; X = int)\ntype Y = X\nvar a = A{0: 1, 2}" in
   (match f.aliases, f.globals with
    | [_,true,Array _;_,true,Named _;_,true,Named _],
@@ -334,6 +351,7 @@ let () =
   let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
   expect_error ("package p\nfunc f(){" ^ repeat 5000 "L:" ^ "}");
   expect_error ("package p\nvar m " ^ repeat 5000 "map[int]" ^ "int");
+  expect_error (expression ("[]T" ^ repeat 5000 "{" ^ repeat 5000 "}"));
   expect_error (expression ("1." ^ String.make 9999 '1'));
   ignore (parse (expression (String.make 10_000 '0')));
   List.iter (fun text -> expect_error (expression text))

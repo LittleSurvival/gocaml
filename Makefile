@@ -25,11 +25,13 @@ test-stdlib: all
 	sh tests_frontend/sdk.sh
 	python3 integration/stdlib_cli.py
 	python3 integration/stdlib_features.py
+	python3 integration/source_packages.py
 	python3 tests/stdlib_examples.py --json _build/stdlib-examples.json
 	python3 tests_backend/bridge/run.py
 	python3 tests_backend/bridge/live.py --sanitize-generated
 	python3 tests/stdlib.py --link-imports --json _build/stdlib-api.json
 	python3 tests/stdlib_survey.py --api-report _build/stdlib-api.json --json _build/stdlib-survey.json
+	python3 tests/stdlib_report.py
 
 check: all
 	dune runtest

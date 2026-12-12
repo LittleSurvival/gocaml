@@ -94,6 +94,7 @@ let rec expression c e =
   | String s -> T.raw I.String (I.Bytes s)
   | Name name -> lookup c at name
   | FuncLit _ -> error at "function literal requires a direct call, short declaration or supported callback"
+  | ElidedLit _ -> error at "missing composite literal type"
   | StructLit (typ,items) -> record_literal c at (declared_type c typ) items
   | MapLit (typ,items) ->
       let ty = declared_type c typ in
@@ -164,7 +165,12 @@ let rec expression c e =
       (Option.map (expression c) lo) (Some (expression c hi)) (Some (expression c m))
   | Selector (base,id) ->
       (match Foreign.selector c base with
-       | Some p -> Foreign.member c id.at (p ^ "." ^ id.it)
+       | Some p ->
+           (match source_member c p id with
+            | Some (Constant t) -> t
+            | Some (Variable v) -> T.runtime (load v)
+            | Some _ -> error id.at "%s is not a scalar value" id.it
+            | None -> Foreign.member c id.at (p ^ "." ^ id.it))
        | None ->
            let x = T.default at (expression c base) in
            if Foreign.library_type x.ty then Foreign.field c id.at x id.it else
@@ -182,7 +188,11 @@ and dimension c e =
 and declared_type c = function
   | Named id -> named_type c id
   | Qualified (id,member) ->
-      Catalog.source_type member.at (Foreign.import c id ^ "." ^ member.it)
+      let path = Foreign.import c id in
+      (match source_member c path member with
+       | Some (Alias t) -> t
+       | Some _ -> error member.at "%s is not a type" member.it
+       | None -> Catalog.source_type member.at (path ^ "." ^ member.it))
   | Map (at,key,value) ->
       let key = declared_type c key and value = declared_type c value in
       let basic t = Catalog.builtin (Catalog.typename t) = Some t in
@@ -214,7 +224,7 @@ and declared_type c = function
       I.SliceTy t)
   | Array (size,elem) ->
       let ty = declared_type c elem in
-      if not (I.integer ty || I.underlying ty=I.Bool) then error size.at "unsupported array element type";
+      if not (T.array_element ty) then error size.at "unsupported array element type";
       I.Array(dimension c size,ty)
 
 and record_literal c at ty items =
@@ -252,7 +262,8 @@ and record_literal c at ty items =
   T.runtime {I.ty;op=I.Literal (List.mapi item items)}
 
 and literal ?(slice=false) c at size elem items =
-  if not (I.integer elem || I.underlying elem=I.Bool) then error at "unsupported array element type";
+  if not (if slice then T.scalar_element elem else T.array_element elem) then
+    error at "unsupported array element type";
   let next = ref 0 and maximum = ref 0 and used = Hashtbl.create 8 in
   let item (key,value) =
     let pos = match key with None -> !next | Some e -> dimension c e in
@@ -261,7 +272,10 @@ and literal ?(slice=false) c at size elem items =
     Hashtbl.add used pos ();
     next := pos+1;
     maximum := max !maximum !next;
-    pos,T.assign value.at elem (expression c value) in
+    let init = match value.it with
+      | ElidedLit items -> record_literal c value.at elem items
+      | _ -> expression c value in
+    pos,T.assign value.at elem init in
   let elements = List.map item items in
   let ty = if slice then I.SliceTy elem else I.Array(Option.value size ~default:!maximum,elem) in
   T.runtime {I.ty; op=I.Literal elements}
@@ -511,6 +525,11 @@ and call ?(statement=false) c fn args =
         | _ -> None in
       (match binding with
        | Some (Import path) when (match base.it with Name _ -> true | _ -> false) ->
+           (match source_member c path member with
+            | Some (Function sg) -> Apply(sg,unpack c at sg.inputs (group c args))
+            | Some (Alias ty) -> Conversion (T.convert at ty (one ()))
+            | Some _ -> error member.at "%s is not callable" member.it
+            | None ->
            let key = path^"."^member.it in
            (match List.rev args with
             | {it=Spread tail;_}::rest ->
@@ -540,7 +559,7 @@ and call ?(statement=false) c fn args =
             | "fmt.Println" -> print I.FmtPrintln
             | _ when Hashtbl.mem (Catalog.get ()).types key ->
                 Conversion (T.convert at (Catalog.source_type at key) (one ()))
-            | _ -> foreign key (library_args key args))
+            | _ -> foreign key (library_args key args)))
        | Some (Alias ty) -> method_call ty None
        | _ ->
            let x = T.default base.at (expression c base) in

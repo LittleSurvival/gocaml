@@ -92,6 +92,9 @@ let () =
     {ty=Uint8; op=Field (record,0)};
     {ty=String; op=Field (record,2)};
     {ty=Array (1,Uint8); op=Literal [1,byte]};
+    {ty=Array (1,record.ty); op=Literal [0,record]};
+    {ty=Array (1,Struct ["x",Handle "bytes.Buffer"]); op=Literal []};
+    {ty=SliceTy (Struct ["x",Uint8]); op=Nil};
     {ty=SliceTy Uint8; op=Literal [-1,byte]};
     {ty=Int; op=Copy (bytes,ints)};
     {ty=SliceTy Int64; op=AppendSlice (ints,bytes)};

@@ -94,6 +94,15 @@ let precedence = function
 
 type extent = Fixed of expr | Inferred | Unsized
 
+(* A named type's underlying shape is only known after name resolution. *)
+type literal_context = Sequence of typ | Fields | Entries of typ * typ | Unresolved
+
+let literal_context = function
+  | Array (_,elem) | SliceType elem -> Sequence elem
+  | Map (_,key,value) -> Entries (key,value)
+  | Struct _ -> Fields
+  | Named _ | Qualified _ -> Unresolved
+
 type simple = Ordinary of stmt | RangeClause of expr list * string * expr
 
 let starts_type p =
@@ -142,10 +151,29 @@ let recover p ~in_switch parse_one =
 
 let rec expression p = nested p (binary 1)
 and inner_expression p = with_literals true p expression
-and elements p =
+and elements ?(context=Unresolved) p =
+  (* A bare LiteralValue is an element or map key, never an operand. This
+     also keeps postfix operations off the closing brace of an elision. *)
+  let component child p =
+    if is p "{" && context <> Fields then (
+      let at = here p in
+      let items = nested p (elements ~context:child) in
+      {at;it=ElidedLit items}
+    ) else inner_expression p
+  in
+  let leading,trailing = match context with
+    | Sequence t -> let child = literal_context t in child,child
+    | Entries (k,v) -> literal_context k,literal_context v
+    | Fields | Unresolved -> Unresolved,Unresolved
+  in
   let item p =
-    let first = inner_expression p in
-    if eat p ":" then Some first, inner_expression p else None, first
+    let first = component leading p in
+    let keyed = eat p ":" in
+    (match first.it,context,keyed with
+     | ElidedLit _,Sequence _,true -> error first.at "array or slice index must be an expression"
+     | ElidedLit _,Entries _,false -> error first.at "map literal requires a key and value"
+     | _ -> ());
+    if keyed then Some first, component trailing p else None, first
   in
   delimited_list p "{" "}" item
 and binary minimum p =
@@ -187,7 +215,7 @@ and atom p =
     | Symbol "[" ->
         let extent, typ = sequence_head p in
         if is p "{" then (
-          let items = elements p in
+          let items = elements ~context:(Sequence typ) p in
           match extent with
           | Fixed n -> ArrayLit (Some n,typ,items)
           | Inferred -> ArrayLit (None,typ,items)
@@ -197,12 +225,12 @@ and atom p =
         else unexpected p "composite literal or type conversion"
     | Symbol "struct" ->
         let typ = struct_type p in
-        if is p "{" then StructLit (typ,elements p)
+        if is p "{" then StructLit (typ,elements ~context:Fields p)
         else if is p "(" || is p ")" || is p "," then TypeExpr typ
         else unexpected p "struct literal or type conversion"
     | Symbol "map" ->
         let typ = map_type p in
-        if is p "{" then MapLit (typ,elements p)
+        if is p "{" then MapLit (typ,elements ~context:(literal_context typ) p)
         else if is p "(" || is p ")" || is p "," then TypeExpr typ
         else unexpected p "map literal or type conversion"
     | Symbol "func" ->

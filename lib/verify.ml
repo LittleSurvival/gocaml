@@ -6,7 +6,7 @@ let require reason ok = if not ok then failwith ("invalid IR: " ^ reason)
 let var_type (v:var) = v.ty
 let ordered t = Term.numeric t || t=String
 let array = function
-  | Array (size,ty) when size>=0 && size<=4096 && (integer ty || ty=Bool) -> size,ty
+  | Array (size,ty) when size>=0 && size<=4096 && Term.array_element ty -> size,ty
   | _ -> failwith "invalid IR: array type"
 let slice = function
   | SliceTy ty when integer ty || ty=Bool -> ty

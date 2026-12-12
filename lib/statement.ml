@@ -33,6 +33,11 @@ let declare c (b:Ast.binding) =
 
 let destination ?(read=false) c e =
   match (strip e).it with
+  | Selector (base,id) when Foreign.selector c base<>None ->
+      let path = Option.get (Foreign.selector c base) in
+      (match source_member c path id with
+       | Some (Variable v) -> Some (I.Slot v,v.ty)
+       | _ -> error id.at "cannot assign to package selector %s" id.it)
   | Selector (base,id) ->
       let v = Option.get (target ~read:true c base) in
       let i,ty = field id v.ty in
