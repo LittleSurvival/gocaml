@@ -1,5 +1,6 @@
 """Linux test process control. Only run trusted fixtures; rlimits aren't a sandbox."""
 import os
+from contextlib import nullcontext
 import resource
 import select
 import signal
@@ -25,7 +26,8 @@ class Result(NamedTuple):
         return f"exit={self.rc} stdout={self.out[:250]!r} stderr={self.err[:500]!r}"
 
 
-def run(cmd, cwd, *, compiling=False, combined=False, seconds=None, metrics=None):
+def run(cmd, cwd, *, compiling=False, combined=False, seconds=None, metrics=None,
+        extra_env=None, env=ENV):
     timeout = seconds or (60 if compiling else 3)
     mib = 1 << 20
     cap = mib * (128 if compiling else 1)
@@ -37,9 +39,14 @@ def run(cmd, cwd, *, compiling=False, combined=False, seconds=None, metrics=None
         memory = mib * (4096 if compiling else 2048)
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
-    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+    # Start the RSS sampler after exec so it doesn't count the Python worker's
+    # inherited heap in a small executable's high-water mark.
+    sampler = tempfile.NamedTemporaryFile() if metrics is not None else nullcontext()
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, sampler as rss:
+        if metrics is not None:
+            cmd = ["/usr/bin/time", "-o", rss.name, "-f", "%M", "--", *cmd]
         start = time.perf_counter_ns()
-        with subprocess.Popen(cmd, cwd=cwd, env=ENV, preexec_fn=limits,
+        with subprocess.Popen(cmd, cwd=cwd, env=env | (extra_env or {}), preexec_fn=limits,
                               start_new_session=True, stdin=subprocess.DEVNULL,
                               stdout=stdout, stderr=stdout if combined else stderr) as p:
             fd = os.pidfd_open(p.pid)
@@ -51,10 +58,10 @@ def run(cmd, cwd, *, compiling=False, combined=False, seconds=None, metrics=None
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
                 raise TimeoutError(f"{cmd[0]} exceeded {timeout} seconds") from None
-            _, status, usage = os.wait4(p.pid, 0)
-            rc = p.returncode = os.waitstatus_to_exitcode(status)
+            rc = p.wait()
             if metrics is not None:
-                metrics.update(ms=(time.perf_counter_ns() - start) / 1e6, rss_KiB=usage.ru_maxrss)
+                metrics.update(ms=(time.perf_counter_ns() - start) / 1e6,
+                               rss_KiB=int(rss.read().splitlines()[-1]))
         stdout.seek(0)
         stderr.seek(0)
         out, err = stdout.read(mib), stderr.read(mib)

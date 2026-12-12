@@ -1,6 +1,7 @@
 _build/
 .tools/
 gocaml
+gocaml.tmp
 *.o
 *.cm[iox]
 *.cmxa

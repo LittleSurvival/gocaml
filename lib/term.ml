@@ -1,0 +1,189 @@
+(* An untyped left operand of a nonconstant shift gets its type from the
+   surrounding expression. Keep that decision open until assignment. *)
+open Ir
+open Diagnostic
+
+type form = Known of value | Runtime of expr | Deferred of (typ -> expr)
+type t = { kind : typ; untyped : bool; form : form }
+
+let types = [
+  "int",Int; "uint",Uint; "uintptr",Uintptr; "int8",Int8; "uint8",Uint8;
+  "int16",Int16; "uint16",Uint16; "int32",Int32; "uint32",Uint32;
+  "int64",Int64; "uint64",Uint64; "bool",Bool; "string",String;
+  "rune",Int32; "byte",Uint8
+]
+let name ty = fst (List.find (fun (_,t) -> t = ty) types)
+let plain ty v = { ty; op = Const v }
+let zero = function
+  | String -> plain String (Bytes "")
+  | Bool -> plain Bool (Boolean false)
+  | t -> plain t (Number Z.zero)
+let runtime (e:expr) = { kind=e.ty; untyped=false; form=Runtime e }
+let raw kind v = { kind; untyped=true; form=Known v }
+let num n = raw Int (Number n)
+let is_constant x = match x.form with Known _ -> true | _ -> false
+let in_range ty n =
+  let bits = width ty - if signed ty then 1 else 0 in
+  let limit = Z.shift_left Z.one bits in
+  Z.lt n limit && Z.geq n (if signed ty then Z.neg limit else Z.zero)
+let check at ty untyped = function
+  | Number n when not untyped && not (in_range ty n) ->
+      error at "constant %s overflows %s" (Z.to_string n) (name ty)
+  | Number n when Z.numbits n > 512 -> error at "integer constant exceeds 512 bits"
+  | _ -> ()
+let constant at kind untyped v =
+  check at kind untyped v;
+  {kind; untyped; form=Known v}
+
+let assign at ty t =
+  if ty <> t.kind && not (t.untyped && integer ty && integer t.kind) then
+    error at "cannot use %s as %s" (name t.kind) (name ty);
+  match t.form with
+  | Runtime e -> e
+  | Deferred f -> f ty
+  | Known v -> check at ty false v; plain ty v
+let default at t = assign at t.kind t
+let convert at ty t =
+  if ty = t.kind || (integer ty && integer t.kind) then
+    match t.form with
+    | Known v -> constant at ty false v
+    | Deferred _ -> runtime (assign at ty t)
+    | Runtime e -> runtime {ty; op=Convert e}
+  else if ty = String && integer t.kind then
+    match t.form with
+    | Known (Number n) ->
+        let c = if Z.fits_int n && Uchar.is_valid (Z.to_int n)
+          then Uchar.of_int (Z.to_int n) else Uchar.rep in
+        let b = Buffer.create 4 in
+        Buffer.add_utf_8_uchar b c;
+        constant at String false (Bytes (Buffer.contents b))
+    | Deferred _ -> error at "shifted operand cannot have type string"
+    | _ -> runtime {ty; op=Convert (default at t)}
+  else error at "cannot convert %s to %s" (name t.kind) (name ty)
+
+let delayed kind untyped f =
+  if untyped then {kind; untyped; form=Deferred f} else runtime (f kind)
+
+let unary at op x =
+  if (op = "!" && x.kind <> Bool) ||
+     (op <> "!" && not (integer x.kind && List.mem op ["+";"-";"^"])) then
+    error at "operator %s not defined for %s" op (name x.kind);
+  match x.form with
+  | Known (Number n) ->
+      let value = match op with
+        | "+" -> n | "-" -> Z.neg n
+        | _ when x.untyped || signed x.kind -> Z.lognot n
+        | _ -> Z.logxor n (Z.pred (Z.shift_left Z.one (width x.kind))) in
+      constant at x.kind x.untyped (Number value)
+  | Known (Boolean b) -> constant at Bool x.untyped (Boolean (not b))
+  | _ -> delayed x.kind x.untyped (fun ty -> {ty; op=Unary(op,assign at ty x)})
+
+let shift at op a b =
+  if not (integer a.kind && integer b.kind) then error at "shift requires integer operands";
+  let count = assign at (if b.untyped then Uint else b.kind) b in
+  (match count.op with
+   | Const (Number n) when Z.sign n < 0 -> error at "negative shift count"
+   | _ -> ());
+  match a.form, count.op with
+  | Known (Number x), Const (Number n) ->
+      if Z.gt n (Z.of_int 1074) then error at "constant shift count too large";
+      let f = if op = "<<" then Z.shift_left else Z.shift_right in
+      constant at a.kind a.untyped (Number (f x (Z.to_int n)))
+  | _ -> delayed a.kind a.untyped (fun ty ->
+      {ty; op=Binary(op,assign at ty a,count)})
+
+let comparison = function "=="|"!="|"<"|"<="|">"|">=" -> true | _ -> false
+let eval op x y =
+  match x,y with
+  | _ when op="min" || op="max" ->
+      let cmp = match x,y with
+        | Number a,Number b -> Z.compare a b
+        | Bytes a,Bytes b -> String.compare a b
+        | _ -> assert false in
+      if (op="min") = (cmp<0) then x else y
+  | _ when comparison op ->
+      let cmp = match x,y with
+        | Number a,Number b -> Z.compare a b
+        | Bytes a,Bytes b -> String.compare a b
+        | Boolean a,Boolean b -> Bool.compare a b
+        | _ -> assert false in
+      Boolean (match op with "==" -> cmp=0 | "!=" -> cmp<>0 | "<" -> cmp<0
+                       | ">" -> cmp>0 | "<=" -> cmp<=0 | _ -> cmp>=0)
+  | Number a, Number b ->
+      Number (match op with
+        | "+" -> Z.add a b | "-" -> Z.sub a b | "*" -> Z.mul a b
+        | "/" -> Z.div a b | "%" -> Z.rem a b | "|" -> Z.logor a b
+        | "^" -> Z.logxor a b | "&" -> Z.logand a b | "&^" -> Z.logand a (Z.lognot b)
+        | _ -> assert false)
+  | Bytes a, Bytes b -> Bytes (a ^ b)
+  | Boolean a, Boolean b -> Boolean (if op="&&" then a && b else a || b)
+  | _ -> assert false
+
+let binary at op a b =
+  if op = "<<" || op = ">>" then shift at op a b else (
+    let untyped = a.untyped && b.untyped in
+    let kind =
+      if a.kind = b.kind then a.kind
+      else if not (integer a.kind && integer b.kind) || not (a.untyped || b.untyped)
+      then error at "mismatched types %s and %s" (name a.kind) (name b.kind)
+      else if untyped then Int32 else if a.untyped then b.kind else a.kind in
+    let valid = match kind with
+      | Bool -> List.mem op ["&&";"||";"==";"!="]
+      | String -> comparison op || List.mem op ["+";"min";"max"]
+      | _ -> comparison op || List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^";"min";"max"] in
+    if not valid then error at "invalid operation %s %s %s" (name kind) op (name kind);
+    (match op,b.form with
+     | ("/"|"%"),Known (Number n) when Z.equal n Z.zero -> error at "division by zero"
+     | _ -> ());
+    let cmp = comparison op in
+    match a.form,b.form with
+    | Known x, Known y ->
+        check at kind untyped x; check at kind untyped y;
+        (match x,y with
+         | Bytes a,Bytes b when op="+" && String.length a + String.length b > 16 * 1024 * 1024 ->
+             error at "constant string exceeds implementation limit of 16 MiB"
+         | _ -> ());
+        constant at (if cmp then Bool else kind) (untyped || cmp) (eval op x y)
+    | _ ->
+        delayed (if cmp then Bool else kind) (untyped && not cmp) (fun ty ->
+          let arg = if cmp then kind else ty in
+          {ty; op=Binary(op,assign at arg a,assign at arg b)}))
+
+let length at s =
+  if s.kind <> String then error at "len unsupported for %s" (name s.kind);
+  match s.form with
+  | Known (Bytes x) -> constant at Int false (Number (Z.of_int (String.length x)))
+  | _ -> runtime {ty=Int; op=Len (default at s)}
+
+let index at s i =
+  if s.kind <> String || not (integer i.kind) then error at "invalid index operation";
+  let idx = if i.untyped && is_constant i then assign at Int i else default at i in
+  (match idx.op with
+   | Const (Number n) ->
+       if Z.sign n < 0 || not (in_range Int n) then error at "invalid constant index";
+       (match s.form with
+        | Known (Bytes b) when Z.geq n (Z.of_int (String.length b)) -> error at "index out of bounds"
+        | _ -> ())
+   | _ -> ());
+  runtime {ty=Uint8; op=Index(default at s,idx)}
+
+let slice at s lo hi =
+  if s.kind <> String then error at "only string slicing is supported";
+  let bound t =
+    if not (integer t.kind) then error at "slice index must be an integer";
+    let i = if t.untyped && is_constant t then assign at Int t else default at t in
+    (match i.op with
+     | Const (Number n) ->
+         if Z.sign n < 0 || not (in_range Int n) then error at "invalid slice bound";
+         (match s.form with
+          | Known (Bytes b) when Z.gt n (Z.of_int (String.length b)) ->
+              error at "slice bound exceeds string length"
+          | _ -> ())
+     | _ -> ());
+    i in
+  let lo = Option.map bound lo and hi = Option.map bound hi in
+  (match lo,hi with
+   | Some {op=Const (Number a);_},Some {op=Const (Number b);_} when Z.gt a b ->
+       error at "invalid slice bounds"
+   | _ -> ());
+  runtime {ty=String; op=Slice(default at s,lo,hi)}

@@ -17,7 +17,11 @@ and operation =
   | Convert of expr
   | Len of expr
   | Index of expr * expr
+  | Slice of expr * expr option * expr option (* byte bounds, upper exclusive *)
+  | Decode of expr * expr (* UTF-8 rune at byte offset in string *)
+  | DecodeWidth of expr * expr (* corresponding byte length, 1 on invalid UTF-8 *)
   | Call of string * expr list (* exactly one result *)
+  | Before of var list * string * expr list * expr (* bind multiple results before evaluating expression *)
 type rhs = Values of expr list | Multi of string * expr list * typ list
 type printer = Print | Println | FmtPrint | FmtPrintln
 type stmt =
@@ -26,6 +30,7 @@ type stmt =
   | Output of printer * expr list
   | If of expr * stmt list * stmt list
   | Loop of expr option * stmt list * stmt list (* test, body, post *)
+  | Switch of (expr option * stmt list * bool) list (* test or default, body, fallthrough *)
   | Break
   | Continue
   | Return of rhs

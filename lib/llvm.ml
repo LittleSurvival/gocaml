@@ -1,0 +1,468 @@
+(* Lower typed, structured Ir to LLVM 18 IR. All user symbols stay internal.
+   Only fixed-width scalars and pointers cross the C runtime boundary. *)
+open Ir
+open Printf
+
+let prelude = {|target triple = "x86_64-pc-linux-gnu"
+
+%str = type { ptr, i64 }
+declare void @gc_negshift() noreturn
+declare void @gc_divzero() noreturn
+declare void @gc_bounds(i64, i64, i32) noreturn
+declare void @gc_retain(ptr)
+declare void @gc_release(ptr)
+declare ptr @gc_concat(ptr, i64, ptr, i64)
+declare ptr @gc_slice(ptr, i64, i64, i64, i32, i32)
+declare i32 @gc_compare(ptr, i64, ptr, i64)
+declare ptr @gc_encode(i64, ptr)
+declare i64 @gc_decode(ptr, i64, i32)
+declare void @gc_print_string(i32, ptr, i64)
+declare void @gc_print_int(i32, i64)
+declare void @gc_print_uint(i32, i64)
+declare void @gc_print_bool(i32, i32)
+declare void @gc_print_char(i32, i32)
+declare void @gc_flush(i32)
+
+define internal %str @from_rune(i64 %value) {
+entry:
+  %len = alloca i64
+  %data = call ptr @gc_encode(i64 %value, ptr %len)
+  %size = load i64, ptr %len
+  %tmp = insertvalue %str poison, ptr %data, 0
+  %result = insertvalue %str %tmp, i64 %size, 1
+  ret %str %result
+}
+|}
+
+let llvm_type = function
+  | Bool -> "i1"
+  | String -> "%str"
+  | ty -> sprintf "i%d" (width ty)
+
+let result_type = function
+  | [] -> "void"
+  | [ty] -> llvm_type ty
+  | tys -> "{ " ^ String.concat ", " (List.map llvm_type tys) ^ " }"
+
+let symbol name =
+  let b = Buffer.create 32 in
+  Buffer.add_string b "@go.";
+  String.iter (fun c -> bprintf b "%02x" (Char.code c)) name;
+  Buffer.contents b
+
+let slot v = (if v.global then "@g" else "%v") ^ string_of_int v.id
+
+type builder = {
+  data : Buffer.t;
+  code : Buffer.t;
+  mutable serial : int;
+  mutable current : string;
+  mutable closed : bool;
+}
+
+let fresh b prefix =
+  b.serial <- b.serial + 1;
+  prefix ^ string_of_int b.serial
+
+let start b label =
+  if not b.closed then invalid_arg "unterminated LLVM block";
+  bprintf b.code "%s:\n" label;
+  b.current <- label;
+  b.closed <- false
+
+let instr b fmt =
+  if b.closed then invalid_arg "instruction after LLVM terminator";
+  bprintf b.code ("  " ^^ fmt ^^ "\n")
+
+let temp b fmt =
+  let reg = fresh b "%r" in
+  ksprintf (fun value -> instr b "%s = %s" reg value; reg) fmt
+
+let finish b fmt =
+  ksprintf (fun value -> instr b "%s" value; b.closed <- true) fmt
+
+let jump b label = finish b "br label %%%s" label
+let branch b cond yes no = finish b "br i1 %s, label %%%s, label %%%s" cond yes no
+let fallthrough b label = if not b.closed then jump b label
+
+let panic_if b test fmt =
+  ksprintf (fun call ->
+    let fail = fresh b "panic" and ok = fresh b "ok" in
+    branch b test fail ok;
+    start b fail;
+    instr b "call void %s" call;
+    finish b "unreachable";
+    start b ok) fmt
+
+let literal b s =
+  if s = "" then "zeroinitializer" else
+  let name = fresh b "@str." in
+  let len = String.length s in
+  (* The static reference count precedes the bytes in a single array. *)
+  bprintf b.data "%s = private unnamed_addr constant [%d x i8] c\"" name (len + 8);
+  for _ = 1 to 8 do Buffer.add_string b.data "\\00" done;
+  String.iter (fun c -> bprintf b.data "\\%02X" (Char.code c)) s;
+  Buffer.add_string b.data "\"\n";
+  sprintf "{ ptr getelementptr (i8, ptr %s, i64 8), i64 %d }" name len
+
+let data b str = temp b "extractvalue %%str %s, 0" str
+let length b str = temp b "extractvalue %%str %s, 1" str
+
+let make_string b ptr len =
+  let partial = temp b "insertvalue %%str poison, ptr %s, 0" ptr in
+  temp b "insertvalue %%str %s, i64 %s, 1" partial len
+
+(* Every computed string owns one reference. A read duplicates ownership.
+   Calls transfer arguments to parameter slots. Stores and returns move
+   references, and all other consumers release them after use. *)
+let release b (ty, value) =
+  if ty = String then instr b "call void @gc_release(ptr %s)" (data b value)
+
+let load b (v : var) = temp b "load %s, ptr %s" (llvm_type v.ty) (slot v)
+
+let drop_slot b (v : var) =
+  if v.ty = String then release b (v.ty, load b v)
+
+let store b (v : var) value =
+  instr b "store %s %s, ptr %s" (llvm_type v.ty) value (slot v)
+
+let cast_int b src dst value =
+  let from_bits = width src and to_bits = width dst in
+  if from_bits = to_bits then value else
+  let op = if from_bits > to_bits then "trunc" else if signed src then "sext" else "zext" in
+  temp b "%s i%d %s to i%d" op from_bits value to_bits
+
+let predicate is_signed = function
+  | "==" -> "eq" | "!=" -> "ne"
+  | "<" -> if is_signed then "slt" else "ult"
+  | ">" -> if is_signed then "sgt" else "ugt"
+  | "<=" -> if is_signed then "sle" else "ule"
+  | ">=" -> if is_signed then "sge" else "uge"
+  | op -> invalid_arg ("invalid comparison " ^ op)
+
+let division b ty op lhs rhs =
+  let t = llvm_type ty in
+  let zero = temp b "icmp eq %s %s, 0" t rhs in
+  panic_if b zero "@gc_divzero()";
+  let suffix = if op = "/" then "div" else "rem" in
+  if not (signed ty) then temp b "u%s %s %s, %s" suffix t lhs rhs else
+  (* Both sdiv and srem are undefined on MIN / -1. Dividing by +1
+     instead and negating the quotient also handles MIN by wraparound. *)
+  let neg = temp b "icmp eq %s %s, -1" t rhs in
+  let safe = temp b "select i1 %s, %s 1, %s %s" neg t t rhs in
+  let value = temp b "s%s %s %s, %s" suffix t lhs safe in
+  if op = "%" then value else
+  let opposite = temp b "sub %s 0, %s" t lhs in
+  temp b "select i1 %s, %s %s, %s %s" neg t opposite t value
+
+let shift b ty op lhs count_ty rhs =
+  let count = cast_int b count_ty Uint64 rhs in
+  if signed count_ty then
+    panic_if b (temp b "icmp slt i64 %s, 0" count) "@gc_negshift()";
+  let t = llvm_type ty and bits = width ty in
+  (* Check before narrowing the count. LLVM shifts by >= width are poison. *)
+  let large = temp b "icmp uge i64 %s, %d" count bits in
+  let safe = temp b "select i1 %s, i64 %d, i64 %s" large (bits - 1) count in
+  let amount = cast_int b Uint64 ty safe in
+  if op = ">>" && signed ty then temp b "ashr %s %s, %s" t lhs amount else
+  let instr_name = if op = "<<" then "shl" else "lshr" in
+  let value = temp b "%s %s %s, %s" instr_name t lhs amount in
+  temp b "select i1 %s, %s 0, %s %s" large t t value
+
+let string_binary b op lhs rhs =
+  let a = data b lhs and alen = length b lhs in
+  let c = data b rhs and clen = length b rhs in
+  let args = sprintf "ptr %s, i64 %s, ptr %s, i64 %s" a alen c clen in
+  let consume value =
+    instr b "call void @gc_release(ptr %s)" a;
+    instr b "call void @gc_release(ptr %s)" c;
+    value
+  in
+  if op = "+" then (
+    let ptr = temp b "call ptr @gc_concat(%s)" args in
+    let len = temp b "add i64 %s, %s" alen clen in
+    consume (make_string b ptr len))
+  else (
+    let cmp = temp b "call i32 @gc_compare(%s)" args in
+    match op with
+    | "min" | "max" ->
+        let pred = if op = "min" then "slt" else "sgt" in
+        let test = temp b "icmp %s i32 %s, 0" pred cmp in
+        let other = temp b "select i1 %s, ptr %s, ptr %s" test c a in
+        instr b "call void @gc_release(ptr %s)" other;
+        temp b "select i1 %s, %%str %s, %%str %s" test lhs rhs
+    | _ -> consume (temp b "icmp %s i32 %s, 0" (predicate true op) cmp))
+
+let binary b op ty lhs rhs_ty rhs =
+  if ty = String then string_binary b op lhs rhs else
+  let t = llvm_type ty in
+  let simple name = temp b "%s %s %s, %s" name t lhs rhs in
+  match op with
+  | "+" -> simple "add" | "-" -> simple "sub" | "*" -> simple "mul"
+  | "/" | "%" -> division b ty op lhs rhs
+  | "&" -> simple "and" | "|" -> simple "or" | "^" -> simple "xor"
+  | "&^" ->
+      let inv = temp b "xor %s %s, -1" t rhs in
+      temp b "and %s %s, %s" t lhs inv
+  | "<<" | ">>" -> shift b ty op lhs rhs_ty rhs
+  | "min" | "max" ->
+      let pred = predicate (signed ty) (if op = "min" then "<" else ">") in
+      let test = temp b "icmp %s %s %s, %s" pred t lhs rhs in
+      temp b "select i1 %s, %s %s, %s %s" test t lhs t rhs
+  | other -> temp b "icmp %s %s %s, %s" (predicate (signed ty) other) t lhs rhs
+
+let typed (ty, value) = llvm_type ty ^ " " ^ value
+
+let assign b destinations vs =
+  List.iter2 (fun target ((_, value) as v) ->
+    match target with
+    | None -> release b v
+    | Some dest -> drop_slot b dest; store b dest value
+  ) destinations vs
+
+let rec expression b expr =
+  match expr.op with
+  | Const (Number z) -> Z.to_string z
+  | Const (Boolean v) -> string_of_bool v
+  | Const (Bytes s) -> literal b s
+  | Load v ->
+      let value = load b v in
+      if v.ty = String then instr b "call void @gc_retain(ptr %s)" (data b value);
+      value
+  | Unary (op, x) ->
+      let operand = expression b x in
+      let t = llvm_type x.ty in
+      (match op with
+       | "+" -> operand
+       | "-" -> temp b "sub %s 0, %s" t operand
+       | "!" | "^" -> temp b "xor %s %s, -1" t operand
+       | _ -> invalid_arg ("invalid unary operation " ^ op))
+  | Binary (("&&" | "||") as op, x, y) ->
+      let lhs = expression b x in
+      let from = b.current and right = fresh b "rhs" and join = fresh b "join" in
+      if op = "&&" then branch b lhs right join else branch b lhs join right;
+      start b right;
+      let rhs = expression b y in
+      let last = b.current in
+      jump b join;
+      start b join;
+      temp b "phi i1 [ %s, %%%s ], [ %s, %%%s ]" lhs from rhs last
+  | Binary (op, x, y) ->
+      let lhs = expression b x in
+      let rhs = expression b y in
+      binary b op x.ty lhs y.ty rhs
+  | Convert x ->
+      let value = expression b x in
+      if x.ty = expr.ty then value
+      else if expr.ty = String then
+        temp b "call %%str @from_rune(i64 %s)" (cast_int b x.ty Uint64 value)
+      else cast_int b x.ty expr.ty value
+  | Len x ->
+      let value = expression b x in
+      let len = length b value in
+      release b (String, value);
+      len
+  | Slice (x, low, high) ->
+      let str = expression b x in
+      let size = length b str in
+      let bound fallback = function
+        | None -> fallback, 0
+        | Some e -> cast_int b e.ty Uint64 (expression b e), Bool.to_int (signed e.ty)
+      in
+      let lo, signed_lo = bound "0" low in
+      let hi, signed_hi = bound size high in
+      let ptr = temp b "call ptr @gc_slice(ptr %s, i64 %s, i64 %s, i64 %s, i32 %d, i32 %d)"
+        (data b str) size lo hi signed_lo signed_hi in
+      release b (String, str);
+      make_string b ptr (temp b "sub i64 %s, %s" hi lo)
+  | (Index (x, n) | Decode (x, n) | DecodeWidth (x, n)) as op ->
+      let str = expression b x in
+      let index = cast_int b n.ty Uint64 (expression b n) in
+      let size = length b str in
+      let outside = temp b "icmp uge i64 %s, %s" index size in
+      panic_if b outside "@gc_bounds(i64 %s, i64 %s, i32 %d)"
+        index size (Bool.to_int (signed n.ty));
+      let ptr = temp b "getelementptr i8, ptr %s, i64 %s" (data b str) index in
+      let value = match op with
+        | Index _ -> temp b "load i8, ptr %s" ptr
+        | _ ->
+            let remain = temp b "sub i64 %s, %s" size index in
+            let width_only = match op with DecodeWidth _ -> 1 | _ -> 0 in
+            let decoded = temp b "call i64 @gc_decode(ptr %s, i64 %s, i32 %d)"
+              ptr remain width_only in
+            cast_int b Uint64 expr.ty decoded
+      in
+      release b (String, str);
+      value
+  | Call (name, args) ->
+      let actuals = arguments b args in
+      temp b "call %s %s(%s)" (llvm_type expr.ty) (symbol name) actuals
+  | Before (temps, name, args, body) ->
+      let tys = List.map (fun (v : var) -> v.ty) temps in
+      let results = values b (Multi (name, args, tys)) in
+      assign b (List.map Option.some temps) results;
+      expression b body
+and arguments b exprs =
+  String.concat ", " (List.map (fun e -> typed (e.ty, expression b e)) exprs)
+and values b = function
+  | Values exprs -> List.map (fun e -> e.ty, expression b e) exprs
+  | Multi (name, args, tys) ->
+      let actuals = arguments b args in
+      let ty = result_type tys in
+      let call = sprintf "call %s %s(%s)" ty (symbol name) actuals in
+      match tys with
+      | [] -> instr b "%s" call; []
+      | [t] -> [t, temp b "%s" call]
+      | _ ->
+          let aggregate = temp b "%s" call in
+          List.mapi (fun i t -> t, temp b "extractvalue %s %s, %d" ty aggregate i) tys
+
+let output b printer args =
+  (* Evaluate the entire argument list before any output, including nested
+     calls which may themselves print or panic. *)
+  let vs = values b (Values args) in
+  let stream = match printer with Print | Println -> 1 | FmtPrint | FmtPrintln -> 0 in
+  let newline = printer = Println || printer = FmtPrintln in
+  let char c = instr b "call void @gc_print_char(i32 %d, i32 %d)" stream (Char.code c) in
+  let rec write prev = function
+    | [] -> ()
+    | (ty, value) :: rest ->
+        if prev <> None && (newline || (printer = FmtPrint && prev <> Some String && ty <> String))
+        then char ' ';
+        (match ty with
+         | String ->
+             let ptr = data b value and len = length b value in
+             instr b "call void @gc_print_string(i32 %d, ptr %s, i64 %s)" stream ptr len;
+             instr b "call void @gc_release(ptr %s)" ptr
+         | Bool ->
+             let arg = temp b "zext i1 %s to i32" value in
+             instr b "call void @gc_print_bool(i32 %d, i32 %s)" stream arg
+         | _ ->
+             let printer = if signed ty then "int" else "uint" in
+             instr b "call void @gc_print_%s(i32 %d, i64 %s)"
+               printer stream (cast_int b ty Int64 value));
+        write (Some ty) rest
+  in
+  write None vs;
+  if newline then char '\n';
+  instr b "call void @gc_flush(i32 %d)" stream
+
+let return b slots vs =
+  List.iter (drop_slot b) slots;
+  match vs with
+  | [] -> finish b "ret void"
+  | [v] -> finish b "ret %s" (typed v)
+  | _ ->
+      let ty = result_type (List.map fst vs) in
+      let _, result = List.fold_left (fun (i, aggregate) v ->
+        i + 1, temp b "insertvalue %s %s, %s, %d" ty aggregate (typed v) i
+      ) (0, "poison") vs in
+      finish b "ret %s %s" ty result
+
+type targets = { break_to : string option; continue_to : string option }
+
+let rec statements b slots targets stmts =
+  let statement = function
+    | Set (destinations, rhs) ->
+        let vs = values b rhs in
+        assign b destinations vs
+    | Invoke (name, args, tys) -> List.iter (release b) (values b (Multi (name, args, tys)))
+    | Output (printer, args) -> output b printer args
+    | If (test, yes, no) ->
+        let cond = expression b test in
+        let left = fresh b "then" and right = fresh b "else" and join = fresh b "end" in
+        branch b cond left right;
+        start b left;
+        statements b slots targets yes;
+        let left_closed = b.closed in
+        fallthrough b join;
+        start b right;
+        statements b slots targets no;
+        let right_closed = b.closed in
+        fallthrough b join;
+        if not (left_closed && right_closed) then start b join
+    | Loop (test, body, post) ->
+        let check = fresh b "test" and run = fresh b "body" in
+        let step = fresh b "step" and past = fresh b "exit" in
+        jump b check;
+        start b check;
+        (match test with
+         | Some cond -> branch b (expression b cond) run past
+         | None -> jump b run);
+        start b run;
+        statements b slots { break_to = Some past; continue_to = Some step } body;
+        fallthrough b step;
+        start b step;
+        statements b slots { break_to = Some past; continue_to = Some check } post;
+        fallthrough b check;
+        start b past
+    | Switch cases ->
+        let past = fresh b "end_switch" in
+        let arms = List.map (fun arm -> fresh b "case", arm) cases in
+        let default = List.find_map (function
+          | label, (None, _, _) -> Some label
+          | _ -> None) arms in
+        (* Dispatch in lexical order, skipping default until all tests fail.
+           A fallthrough jumps straight to the next body without its test. *)
+        List.iter (function
+          | _, (None, _, _) -> ()
+          | label, (Some test, _, _) ->
+              let next = fresh b "check" in
+              branch b (expression b test) label next;
+              start b next
+        ) arms;
+        jump b (Option.value ~default:past default);
+        let rec bodies = function
+          | [] -> ()
+          | (label, (_, body, fall)) :: rest ->
+              start b label;
+              statements b slots { targets with break_to = Some past } body;
+              let next = match fall, rest with
+                | false, _ -> past
+                | true, (next, _) :: _ -> next
+                | true, [] -> invalid_arg "fallthrough in last case"
+              in
+              fallthrough b next;
+              bodies rest
+        in
+        bodies arms;
+        start b past
+    | Continue -> jump b (Option.get targets.continue_to)
+    | Break -> jump b (Option.get targets.break_to)
+    | Return rhs -> return b slots (values b rhs)
+  in
+  List.iter (fun stmt -> if not b.closed then statement stmt) stmts
+
+let emit_function b fn =
+  let parameter i (v : var) = sprintf "%s %%a%d" (llvm_type v.ty) i in
+  let params = String.concat ", " (List.mapi parameter fn.params) in
+  bprintf b.code "\ndefine internal %s %s(%s) {\n" (result_type fn.results) (symbol fn.name) params;
+  start b "entry";
+  let slots = fn.params @ fn.locals in
+  List.iter (fun v -> instr b "%s = alloca %s" (slot v) (llvm_type v.ty)) slots;
+  List.iteri (fun i v -> store b v (sprintf "%%a%d" i)) fn.params;
+  (* A return may bypass any local declaration, so cleanup must be safe
+     for all slots, even those that have not executed a Set yet. *)
+  List.iter (fun (v : var) -> if v.ty = String then store b v "zeroinitializer") fn.locals;
+  statements b slots { break_to = None; continue_to = None } fn.body;
+  if not b.closed then (
+    if fn.results = [] then return b slots []
+    else finish b "unreachable");
+  Buffer.add_string b.code "}\n"
+
+let emit program =
+  let b = { data = Buffer.create 1024; code = Buffer.create 4096;
+            serial = 0; current = ""; closed = true } in
+  Buffer.add_string b.data prelude;
+  List.iter (fun v ->
+    bprintf b.data "%s = internal global %s zeroinitializer\n" (slot v) (llvm_type v.ty)
+  ) program.globals;
+  List.iter (emit_function b) program.funcs;
+  Buffer.add_string b.code "\ndefine i32 @main() {\n";
+  start b "entry";
+  instr b "call void %s()" (symbol "main");
+  List.iter (drop_slot b) program.globals;
+  finish b "ret i32 0";
+  Buffer.add_string b.code "}\n";
+  Buffer.add_buffer b.data b.code;
+  Buffer.contents b.data

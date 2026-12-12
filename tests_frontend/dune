@@ -1,0 +1,9 @@
+(test
+ (name frontend_test)
+ (modules frontend_test)
+ (libraries gocaml_core zarith))
+
+(executable
+ (name scan_compare)
+ (modules scan_compare)
+ (libraries gocaml_core zarith))

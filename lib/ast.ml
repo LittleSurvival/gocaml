@@ -13,6 +13,7 @@ and expr_kind =
   | Call of expr * expr list
   | Selector of expr * ident
   | Index of expr * expr
+  | Slice of expr * expr option * expr option
   | Paren of expr
 
 type binding = {
@@ -29,6 +30,8 @@ and stmt_kind =
   | Expr of expr
   | Block of stmt list
   | If of stmt option * expr * stmt list * stmt list
+  | Switch of stmt option * expr option * (expr list option * stmt list) list
+  | Fallthrough
   | For of stmt option * expr option * stmt option * stmt list
   | Range of expr list * string * expr * stmt list
   | Return of expr list

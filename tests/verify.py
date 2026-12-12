@@ -13,8 +13,17 @@ from tempfile import TemporaryDirectory
 from runner import ROOT, build, run
 
 HERE = ROOT / "tests"
-OFFICIAL = ("helloworld.go", "printbig.go", "fixedbugs/bug021.go",
-            "fixedbugs/bug053.go", "fixedbugs/bug065.go", "fixedbugs/issue21808.go")
+# Keep this list explicit so regressions cannot silently remove accepted inputs.
+OFFICIAL = (
+    "helloworld.go", "printbig.go", "fixedbugs/bug000.go", "fixedbugs/bug002.go",
+    "fixedbugs/bug003.go", "fixedbugs/bug004.go", "fixedbugs/bug008.go",
+    "fixedbugs/bug009.go", "fixedbugs/bug013.go", "fixedbugs/bug017.go",
+    "fixedbugs/bug021.go", "fixedbugs/bug024.go", "fixedbugs/bug031.go",
+    "fixedbugs/bug053.go", "fixedbugs/bug065.go", "fixedbugs/bug128.go",
+    "fixedbugs/bug356.go", "fixedbugs/bug440_32.go", "fixedbugs/bug440_64.go",
+    "fixedbugs/issue10320.go", "fixedbugs/issue21808.go", "fixedbugs/issue64715.go",
+    "fixedbugs/issue66066b.go", "typeparam/issue50417.go", "typeparam/issue50417b.go",
+)
 DIAG = re.compile(rb"[^\s:]+\.go:[1-9]\d*:[1-9]\d*:")
 
 
@@ -47,11 +56,12 @@ def examples(suite):
             yield Case(f"official/{name}", {path.name: src},
                        merged=golden.read_bytes() if golden.exists() else b"")
         return
+    location = ROOT / "integration" if suite == "semantic" else HERE
     for category in ("valid", "invalid"):
-        for path in sorted((HERE / suite / category).glob("*")):
+        for path in sorted((location / suite / category).glob("*")):
             files = sorted(path.glob("*.go")) if path.is_dir() else [path]
             if files and all(f.suffix == ".go" for f in files):
-                yield Case(str(path.relative_to(HERE)),
+                yield Case(str(path.relative_to(location)),
                            {f.name: f.read_bytes() for f in files}, category == "invalid")
 
 
@@ -191,7 +201,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
     parser.add_argument("--reference-only", action="store_true")
-    parser.add_argument("--suite", action="append", choices=("core", "official", "challenge"))
+    parser.add_argument("--suite", action="append", choices=("core", "official", "challenge", "semantic"))
     parser.add_argument("--filter", default="", help="substring in case path")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1729)

@@ -1,0 +1,175 @@
+open Ast
+open Diagnostic
+open Scope
+open Expression
+
+let scoped c f =
+  let child = nested c in
+  let result = f child in
+  check_used (current child); result
+
+let declare c (b:Ast.binding) =
+  let scope = current c in
+  match b.iota with
+  | Some _ ->
+      arity (List.hd b.names).at (List.length b.names) (List.length b.values);
+      let ts = List.map (const_value c b) b.values in
+      List.iter2 (fun id t -> define scope id (lazy (Constant t))) b.names ts; []
+  | None ->
+      let types,values = init_values c b in
+      let vars = List.map2 (fun id ty ->
+        if id.it = "_" then None else
+        let v = local c ty in
+        define ~check_use:true scope id (lazy (Variable v)); Some v) b.names types in
+      [I.Set(vars,values)]
+
+let assign c at left short values =
+  let ts = kinds values in
+  arity at (List.length left) (List.length ts);
+  let added = ref false in
+  let names = Hashtbl.create 8 in
+  let lhs e ty =
+    if not short then target c e else
+    let id = identifier e in
+    if id.it = "_" then None else (
+      if Hashtbl.mem names id.it then error id.at "%s repeated in :=" id.it;
+      Hashtbl.add names id.it ();
+      if Hashtbl.mem (current c) id.it then target c e else
+      let v = local c ty in
+      added := true;
+      define ~check_use:true (current c) id (lazy (Variable v)); Some v) in
+  let vars = List.map2 lhs left ts in
+  if short && not !added then error at "no new variables on left of :=";
+  let types = List.map2 (fun v ty -> match v with Some (v:I.var) -> v.ty | None -> ty) vars ts in
+  I.Set(vars,coerce at types values)
+
+let update c e op rhs =
+  let v = Option.get (target ~read:true c e) in
+  let value = Term.binary e.at op (Term.runtime (load v)) rhs in
+  I.Set([Some v],I.Values [Term.assign e.at v.ty value])
+
+let set var value = I.Set([Some var],I.Values [value])
+let condition c e = Term.assign e.at I.Bool (expression c e)
+let clean_end body =
+  let rec drop = function {it=Empty;_}::xs -> drop xs | xs -> xs in
+  drop (List.rev body)
+
+let rec breaks s = match s.it with
+  | Break -> true
+  | Block xs -> List.exists breaks xs
+  | If (_,_,a,b) -> List.exists breaks a || List.exists breaks b
+  | _ -> false
+
+let rec terminates body =
+  match clean_end body with
+  | [] -> false
+  | s::_ ->
+      match s.it with
+      | Return _ | Continue | Break | Fallthrough -> true
+      | Block b -> terminates b
+      | If (_,_,a,b) -> terminates a && terminates b
+      | For (_,None,_,body) -> not (List.exists breaks body)
+      | Switch (_,_,arms) ->
+          List.exists (fun (e,_) -> e=None) arms &&
+          List.for_all (fun (_,body) -> terminates body && not (List.exists breaks body)) arms
+      | _ -> false
+
+let rec statements c xs = List.concat_map (statement c) xs
+and block c xs = scoped c (fun c -> statements c xs)
+and optional c = function None -> [] | Some s -> statement c s
+and statement c s =
+  let at = s.at in
+  match s.it with
+  | Empty -> []
+  | Block body -> block c body
+  | Decl bs -> List.concat_map (declare c) bs
+  | Expr e -> [invoke c e]
+  | Inc (e,op) -> [update c e (if op="++" then "+" else "-") (Term.num Z.one)]
+  | Assign (left,("="|":=" as op),right) -> [assign c at left (op=":=") (group c right)]
+  | Assign ([lhs],op,[rhs]) ->
+      [update c lhs (String.sub op 0 (String.length op - 1)) (expression c rhs)]
+  | Assign _ -> error at "invalid compound assignment"
+  | Return [] when c.named <> [] ->
+      let read (id,v) =
+        if id.it <> "_" then (
+          match resolve c at id.it with
+          | Some (Variable w) when w.id=v.I.id -> ()
+          | _ -> error at "result parameter %s is shadowed" id.it);
+        load v in
+      [I.Return (I.Values (List.map read c.named))]
+  | Return es -> [I.Return (coerce at c.results (group c es))]
+  | If (init,cond,yes,no) -> scoped c (fun c ->
+      let setup = optional c init in
+      let test = condition c cond in
+      setup @ [I.If(test,block c yes,block c no)])
+  | For (init,cond,post,body) -> scoped c (fun c ->
+      let setup = optional c init in
+      let test = Option.map (condition c) cond in
+      let step = optional c post in
+      setup @ [I.Loop(test,block {c with in_loop=true} body,step)])
+  | Range (left,op,e,body) -> scoped c (fun c -> range c at left op e body)
+  | Switch (init,tag,arms) -> scoped c (fun c -> switch c at init tag arms)
+  | Fallthrough -> error at "fallthrough out of place"
+  | Break ->
+      if not (c.in_loop || c.in_switch) then error at "break outside loop or switch";
+      [I.Break]
+  | Continue ->
+      if not c.in_loop then error at "continue outside loop";
+      [I.Continue]
+
+and range c at left op e body =
+  let limit = expression c e in
+  let string = limit.kind = I.String in
+  if not (string || I.integer limit.kind) then error at "cannot range over %s" (T.name limit.kind);
+  let ty = match left,op with
+    | [dst],"=" when limit.untyped && not string ->
+        (match target c dst with None -> limit.kind | Some v -> v.ty)
+    | _ -> limit.kind in
+  let bound = local c ty in
+  let init = set bound (T.assign at ty limit) in
+  let counter = local c (if string then I.Int else ty) in
+  let i = load counter and x = load bound in
+  let last = if string then {I.ty=I.Int; op=I.Len x} else x in
+  let test = {I.ty=I.Bool; op=I.Binary("<",i,last)} in
+  let step = if string then {I.ty=I.Int; op=I.DecodeWidth(x,i)}
+             else T.plain ty (I.Number Z.one) in
+  let next = set counter {I.ty=counter.ty; op=I.Binary("+",i,step)} in
+  let values = match left with
+    | [] -> []
+    | [_] -> [i]
+    | [_;_] when string -> [i; {I.ty=I.Int32; op=I.Decode(x,i)}]
+    | _ -> error at "too many range variables" in
+  let prefix = if left=[] then [] else
+    [assign c at left (op=":=") (Singles (List.map T.runtime values))] in
+  let body = block {c with in_loop=true} body in
+  [init; set counter (T.zero counter.ty); I.Loop(Some test,prefix @ body,[next])]
+
+and switch c at init tag arms =
+  let setup = optional c init in
+  let tag = match tag with
+    | None -> T.plain I.Bool (I.Boolean true)
+    | Some e -> T.default e.at (expression c e) in
+  let slot = local c tag.ty in
+  let constants = Hashtbl.create 16 in
+  let equal e =
+    let value = T.assign e.at tag.ty (expression c e) in
+    (match value.op with
+     | I.Const v when tag.ty <> I.Bool ->
+         if Hashtbl.mem constants v then error e.at "duplicate case";
+         Hashtbl.add constants v ()
+     | _ -> ());
+    {I.ty=I.Bool; op=I.Binary("==",load slot,value)} in
+  let cases = function
+    | [] -> error at "empty case"
+    | e::es -> List.fold_left (fun a b ->
+        {I.ty=I.Bool; op=I.Binary("||",a,equal b)}) (equal e) es in
+  let last = List.length arms - 1 in
+  let arm i (es,body) =
+    let test = Option.map cases es in
+    let falls,body = match clean_end body with
+      | {it=Fallthrough;at}::xs ->
+          if i=last then error at "cannot fallthrough final case";
+          true,List.rev xs
+      | _ -> false,body in
+    test,block {c with in_switch=true} body,falls in
+  setup @ [set slot tag; I.Switch (List.mapi arm arms)]

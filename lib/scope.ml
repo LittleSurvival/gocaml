@@ -1,0 +1,86 @@
+open Ast
+open Diagnostic
+module I = Ir
+
+type signature = { symbol : string; inputs : I.typ list; outputs : I.typ list }
+type binding = Variable of I.var | Constant of Term.t | Function of signature | Import
+type entry = {
+  binding : binding Lazy.t;
+  ident : ident;
+  mutable used : bool;
+  check_use : bool
+}
+type scope = (string,entry) Hashtbl.t
+type dependency = Global of int | Calls of string
+type context = {
+  serial : int ref;
+  scopes : scope list;
+  locals : I.var list ref;
+  deps : dependency list ref;
+  iota : int option;
+  results : I.typ list;
+  named : (ident * I.var) list;
+  in_loop : bool;
+  in_switch : bool
+}
+
+let new_scope () = Hashtbl.create 16
+let nested c = {c with scopes=new_scope () :: c.scopes}
+let current c = List.hd c.scopes
+let find c name = List.find_map (fun s -> Hashtbl.find_opt s name) c.scopes
+
+let define ?(check_use=false) scope id binding =
+  if id.it <> "_" then (
+    if Hashtbl.mem scope id.it then error id.at "%s redeclared in this block" id.it;
+    Hashtbl.add scope id.it { binding; ident=id; used=false; check_use })
+
+let check_used scope =
+  let first = Hashtbl.fold (fun _ e a ->
+    if not e.check_use || e.used then a else match a with
+    | Some prev when prev.ident.at < e.ident.at -> a
+    | _ -> Some e) scope None in
+  match first with
+  | None -> ()
+  | Some e -> error e.ident.at "%s declared and not used" e.ident.it
+
+let resolve ?(read=true) c at name =
+  match find c name with
+  | None -> None
+  | Some e ->
+      if read then e.used <- true;
+      let value = try Lazy.force e.binding with Lazy.Undefined ->
+        error at "initialization cycle involving %s" name in
+      (match value with
+       | Variable {global=true; id; _} -> c.deps := Global id :: !(c.deps)
+       | Function f -> c.deps := Calls f.symbol :: !(c.deps)
+       | _ -> ());
+      Some value
+
+let declared_type c id =
+  if Option.is_some (find c id.it) then error id.at "%s is not a type" id.it;
+  match List.assoc_opt id.it Term.types with
+  | Some t -> t
+  | None -> error id.at "unknown or unsupported type %s" id.it
+
+let fresh c ty global =
+  incr c.serial;
+  { I.ty; id = !(c.serial); global }
+let local c ty =
+  let v = fresh c ty false in
+  c.locals := v :: !(c.locals); v
+
+let load (v:I.var) : I.expr = {ty=v.ty; op=I.Load v}
+let rec strip e = match e.it with Paren x -> strip x | _ -> e
+let identifier e = match e.it with
+  | Name s -> {it=s; at=e.at}
+  | _ -> error e.at "expected identifier"
+let target ?(read=false) c e =
+  let id = identifier (strip e) in
+  if id.it = "_" && not read then None else
+  match resolve ~read c id.at id.it with
+  | Some (Variable v) -> Some v
+  | None -> error id.at "undefined variable %s" id.it
+  | _ -> error id.at "cannot assign to %s" id.it
+
+let arity at expected actual =
+  if expected <> actual then error at "expected %d values, got %d" expected actual

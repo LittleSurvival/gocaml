@@ -1,0 +1,13 @@
+(rule
+ (targets runtime.o)
+ (deps ../runtime/runtime.c)
+ (action (run clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -c %{deps} -o %{targets})))
+
+(rule
+ (targets runtime_data.ml)
+ (deps runtime.o embed.py)
+ (action (run python3 embed.py runtime.o %{targets})))
+
+(executable
+ (name main)
+ (libraries unix gocaml_core))
