@@ -9,6 +9,7 @@ let rec expression e =
   let ty = representation e.ty in
   let op = match e.op with
     | Const _ as op -> op
+    | Callback name -> Callback name
     | Nil -> Nil
     | Make (len,cap) -> Make (expression len, Option.map expression cap)
     | Cap x -> Cap (expression x)
@@ -48,6 +49,7 @@ let target = function
   | Element (v,index) -> Element (variable v,expression index)
 
 let rec statement = function
+  | Bridge key -> Bridge key
   | Fresh v -> Fresh (variable v)
   | Assign (targets,rhs) -> Assign (List.map (Option.map target) targets,values rhs)
   | Clear x -> Clear (expression x)

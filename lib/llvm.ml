@@ -33,6 +33,15 @@ declare void @gc_print_uint(i32, i64)
 declare void @gc_print_bool(i32, i32)
 declare void @gc_print_char(i32, i32)
 declare void @gc_flush(i32)
+declare void @gocaml_call(ptr, i64, ptr, i64, ptr, i64)
+declare void @gocaml_retain(i64)
+declare void @gocaml_release(i64)
+declare extern_weak void @gocaml_unpin(i64)
+declare void @gocaml_import(ptr, ptr, i64, i64, ptr, i64, ptr)
+declare float @llvm.minimum.f32(float, float)
+declare float @llvm.maximum.f32(float, float)
+declare double @llvm.minimum.f64(double, double)
+declare double @llvm.maximum.f64(double, double)
 
 define internal %str @from_rune(i64 %value) {
 entry:
@@ -54,6 +63,9 @@ let rec llvm_type = function
   | Array (n, elem) -> sprintf "[%d x %s]" n (llvm_type elem)
   | Bool -> "i1"
   | String -> "%str"
+  | Float32 -> "float"
+  | Float64 -> "double"
+  | Handle _ -> "i64"
   | ty -> sprintf "i%d" (width ty)
 
 let result_type = function
@@ -75,7 +87,7 @@ let slot v = (if v.global then "@g" else "%v") ^ string_of_int v.id
 let viewed_arrays program =
   let found = Hashtbl.create 8 in
   let rec expr e = match e.op with
-    | Load _ | Const _ | Nil -> ()
+    | Load _ | Const _ | Callback _ | Nil -> ()
     | Len x | Cap x | Unary (_,x) | Convert x | Field (x,_) -> expr x
     | Binary (_,x,y) | AppendSlice (x,y) | Copy (x,y) | Index (x,y)
     | Decode (x,y) | DecodeWidth (x,y) -> expr x; expr y
@@ -98,7 +110,7 @@ let viewed_arrays program =
     | SliceElement (x,i) -> expr x; expr i
   in
   let rec block stmts = List.iter (function
-    | Fresh _ | Break _ | Continue _ -> ()
+    | Fresh _ | Break _ | Continue _ | Bridge _ -> ()
     | Set (_,r) | Return r -> rhs r
     | Assign (lhs,r) -> List.iter (Option.iter target) lhs; rhs r
     | Update (_,i,_,y) -> expr i; expr y
@@ -175,11 +187,11 @@ let make_string b ptr len =
   let partial = temp b "insertvalue %%str poison, ptr %s, 0" ptr in
   temp b "insertvalue %%str %s, i64 %s, 1" partial len
 
-(* Every computed string or slice owns one reference. A read duplicates ownership.
+(* Every computed string, slice or handle owns one reference. A read duplicates ownership.
    Calls transfer arguments to parameter slots. Stores and returns move
    references, and all other consumers release them after use. *)
 let rec managed = function
-  | String | SliceTy _ -> true
+  | String | SliceTy _ | Handle _ -> true
   | Struct fields -> List.exists (fun (_, ty) -> managed ty) fields
   | _ -> false
 
@@ -190,6 +202,7 @@ let field_address b ty ptr index =
 let owner b ty value = field b ty value 0
 
 let rec ownership b action ty value = match ty with
+  | Handle _ -> instr b "call void @gocaml_%s(i64 %s)" action value
   | String | SliceTy _ ->
       instr b "call void @gc_%s(ptr %s)" action (owner b ty value)
   | Struct fields ->
@@ -291,8 +304,62 @@ let string_binary b op lhs rhs =
         temp b "select i1 %s, %%str %s, %%str %s" test lhs rhs
     | _ -> consume (temp b "icmp %s i32 %s, 0" (predicate true op) cmp))
 
+let floating = function Float32 | Float64 -> true | _ -> false
+
+(* LLVM hexadecimal float literals encode the exact value in binary64
+   even for float operands. Round to binary32 before spelling the bits. *)
+let float_literal ty value =
+  let rounded = if ty = Float32 then Int32.float_of_bits (Int32.bits_of_float value)
+                else value in
+  sprintf "0x%016LX" (Int64.bits_of_float rounded)
+
+let float_binary b op ty lhs rhs =
+  let t = llvm_type ty in
+  let arithmetic name = temp b "%s %s %s, %s" name t lhs rhs in
+  match op with
+  | "+" -> arithmetic "fadd" | "-" -> arithmetic "fsub"
+  | "*" -> arithmetic "fmul" | "/" -> arithmetic "fdiv"
+  | "min" | "max" ->
+      temp b "call %s @llvm.%simum.f%d(%s %s, %s %s)" t op (width ty) t lhs t rhs
+  | _ ->
+      let pred = match op with
+        | "==" -> "oeq" | "!=" -> "une" | "<" -> "olt" | ">" -> "ogt"
+        | "<=" -> "ole" | ">=" -> "oge"
+        | _ -> invalid_arg ("invalid floating-point operator " ^ op) in
+      temp b "fcmp %s %s %s, %s" pred t lhs rhs
+
+(* LLVM fptosi produces poison outside its range. Guard the input and
+   reproduce amd64's indefinite signed result for NaN and overflow. Narrow
+   conversions first use a signed register, then truncate. For uint64 the
+   upper half is converted after subtracting exactly 2^63. *)
+let float_to_int b src dst value =
+  let t = llvm_type src in
+  let register = match dst with
+    | Int8 | Uint8 | Int16 | Uint16 | Int32 -> Int32
+    | _ -> Int64 in
+  let r = llvm_type register in
+  let limit = Float.ldexp 1. (width register - 1) in
+  let high, input =
+    if width dst = 64 && not (signed dst) then (
+      let bound = float_literal src limit in
+      let high = temp b "fcmp oge %s %s, %s" t value bound in
+      let reduced = temp b "fsub %s %s, %s" t value bound in
+      Some high, temp b "select i1 %s, %s %s, %s %s" high t reduced t value)
+    else None, value in
+  let above = temp b "fcmp oge %s %s, %s" t input (float_literal src (-.limit)) in
+  let below = temp b "fcmp olt %s %s, %s" t input (float_literal src limit) in
+  let valid = temp b "and i1 %s, %s" above below in
+  let safe = temp b "select i1 %s, %s %s, %s %s" valid t input t (float_literal src (-.limit)) in
+  let result = temp b "fptosi %s %s to %s" t safe r in
+  match high with
+  | None -> cast_int b register dst result
+  | Some high ->
+      let top = temp b "select i1 %s, i64 -9223372036854775808, i64 0" high in
+      temp b "or i64 %s, %s" result top
+
 let binary b op ty lhs rhs_ty rhs =
   if ty = String then string_binary b op lhs rhs else
+  if floating ty then float_binary b op ty lhs rhs else
   let t = llvm_type ty in
   let simple name = temp b "%s %s %s, %s" name t lhs rhs in
   match op with
@@ -472,6 +539,10 @@ let rec expression b expr =
   | Const (Number z) -> Z.to_string z
   | Const (Boolean v) -> string_of_bool v
   | Const (Bytes s) -> literal b s
+  | Const (Float x) -> float_literal expr.ty x
+  | Callback name ->
+      if expr.ty <> Uintptr then invalid_arg "invalid callback pointer type";
+      temp b "ptrtoint ptr %s to i64" (symbol name)
   | Nil -> "zeroinitializer"
   | Make (len,cap) ->
       let len = fst (evaluate_index b len) in
@@ -590,6 +661,7 @@ let rec expression b expr =
       let t = llvm_type x.ty in
       (match op with
        | "+" | "min" | "max" -> operand
+       | "-" when floating x.ty -> temp b "fneg %s %s" t operand
        | "-" -> temp b "sub %s 0, %s" t operand
        | "!" | "^" -> temp b "xor %s %s, -1" t operand
        | _ -> invalid_arg ("invalid unary operation " ^ op))
@@ -609,6 +681,11 @@ let rec expression b expr =
       (match x.ty with
        | Array _ -> compare_arrays b op x.ty lhs rhs
        | Struct fields -> compare_structs b op x.ty fields lhs rhs
+       | Handle _ ->
+           let result = temp b "icmp %s i64 %s, %s" (predicate false op) lhs rhs in
+           release b (x.ty,lhs);
+           release b (y.ty,rhs);
+           result
        | SliceTy _ ->
            let p = owner b x.ty lhs and q = owner b y.ty rhs in
            let result = temp b "icmp %s ptr %s, %s" (predicate false op) p q in
@@ -619,7 +696,15 @@ let rec expression b expr =
   | Convert x ->
       let value = expression b x in
       (match x.ty, expr.ty with
+       | Handle _, Handle _ -> value
        | src, dst when src = dst -> value
+       | src, dst when floating src && floating dst ->
+           let op = if src = Float32 then "fpext" else "fptrunc" in
+           temp b "%s %s %s to %s" op (llvm_type src) value (llvm_type dst)
+       | src, dst when integer src && floating dst ->
+           let op = if signed src then "sitofp" else "uitofp" in
+           temp b "%s %s %s to %s" op (llvm_type src) value (llvm_type dst)
+       | src, dst when floating src && integer dst -> float_to_int b src dst value
        | String, SliceTy (Uint8 | Int32) ->
            let dst = scratch b expr.ty in
            let ptr = data b value and len = length b value in
@@ -775,6 +860,7 @@ let output b printer args =
     | Bool ->
         let arg = temp b "zext i1 %s to i32" value in
         instr b "call void @gc_print_bool(i32 %d, i32 %s)" stream arg
+    | Handle _ | Float32 | Float64 -> invalid_arg "unsupported builtin output"
     | _ ->
         let printer = if signed ty then "int" else "uint" in
         instr b "call void @gc_print_%s(i32 %d, i64 %s)"
@@ -804,6 +890,87 @@ let return b slots vs =
       ) (0, "poison") vs in
       finish b "ret %s %s" ty result
 
+(* The standard library bridge uses five uint64 words per slot. Passing
+   descriptors by address keeps C aggregate calling conventions out of LLVM.
+   Only pointer-free integer and boolean elements can cross by reference. *)
+let bridge_tag =
+  let scalar = function
+    | Int -> 1 | Uint -> 2 | Int8 -> 3 | Uint8 -> 4 | Int16 -> 5 | Uint16 -> 6
+    | Int32 -> 7 | Uint32 -> 8 | Int64 -> 9 | Uint64 -> 10 | Uintptr -> 11 | Bool -> 12
+    | _ -> invalid_arg "unsupported standard library bridge element" in
+  function
+  | String -> 13 | Float32 -> 14 | Float64 -> 15 | Handle _ -> 16
+  | SliceTy elem -> 100 + scalar elem
+  | Array (_,elem) -> 200 + scalar elem
+  | t -> scalar t
+
+let bridge_word b buffer i =
+  temp b "getelementptr i64, ptr %s, i64 %d" buffer i
+
+let bridge_buffer b count =
+  if count = 0 then "null" else
+  let ty = Array (5 * count, Uint64) in
+  let buffer = scratch b ty in
+  instr b "store %s zeroinitializer, ptr %s" (llvm_type ty) buffer;
+  buffer
+
+let bridge_slot b buffer index ty =
+  let base = bridge_word b buffer (index * 5) in
+  instr b "store i64 %d, ptr %s" (bridge_tag ty) base;
+  let write field word =
+    let ptr = bridge_word b base field in
+    instr b "store i64 %s, ptr %s" word ptr in
+  (match ty with
+   | Array (n,_) -> write 2 (string_of_int n); write 3 (string_of_int n)
+   | _ -> ());
+  base, write
+
+let bridge_argument b args i (v : var) =
+  let _, write = bridge_slot b args i v.ty in
+  let pointer field ptr = write field (temp b "ptrtoint ptr %s to i64" ptr) in
+  match v.ty with
+  | Array _ -> pointer 1 (address b v)
+  | _ ->
+      let value = load b v in
+      match v.ty with
+      | String ->
+          let n = length b value in
+          pointer 1 (data b value);
+          write 2 n; write 3 n
+      | SliceTy _ ->
+          pointer 1 (slice_address b v.ty value "0");
+          write 2 (slice_len b value);
+          write 3 (capacity b value);
+          pointer 4 (owner b v.ty value)
+      | Float32 ->
+          let bits = temp b "bitcast float %s to i32" value in
+          write 1 (cast_int b Uint32 Uint64 bits)
+      | Float64 -> write 1 (temp b "bitcast double %s to i64" value)
+      | Bool -> write 1 (temp b "zext i1 %s to i64" value)
+      | Handle _ -> write 1 value
+      | _ -> write 1 (cast_int b v.ty Uint64 value)
+
+let bridge b fn slots key =
+  let argc = List.length fn.params and resultc = List.length fn.results in
+  let args = bridge_buffer b argc and results = bridge_buffer b resultc in
+  List.iteri (bridge_argument b args) fn.params;
+  let destinations = List.mapi (fun i ty ->
+    let ptr, _ = bridge_slot b results i ty in
+    ptr, ty) fn.results in
+  let keyptr = data b (literal b key) in
+  instr b "call void @gocaml_call(ptr %s, i64 %d, ptr %s, i64 %d, ptr %s, i64 %d)"
+    keyptr (String.length key) args argc results resultc;
+  (* The runtime must retain any aliases of incoming slices before return
+     drops the parameter slots. Returned handles already own one reference. *)
+  let values = List.map (fun (ptr, ty) ->
+    let n = match ty with Array (n,_) -> n | _ -> 0 in
+    let dst = scratch b ty in
+    let unpin = match ty with SliceTy _ -> "@gocaml_unpin" | _ -> "null" in
+    instr b "call void @gocaml_import(ptr %s, ptr %s, i64 %d, i64 %d, ptr %s, i64 %d, ptr %s)"
+      dst ptr (bridge_tag ty) n args argc unpin;
+    ty, temp b "load %s, ptr %s" (llvm_type ty) dst) destinations in
+  return b slots values
+
 (* IR depths count every loop and switch. A switch occupies a frame even
    when a continue jumps through it to a loop's post block. *)
 type branch_target = { break_to : string; continue_to : string option }
@@ -815,6 +982,7 @@ let branch_target targets depth =
 
 let rec statements b slots targets stmts =
   let statement = function
+    | Bridge _ -> invalid_arg "standard library bridge must be a complete function body"
     | Fresh v ->
         if boxed b v then (
           let _, elem = array_type v.ty in
@@ -887,6 +1055,9 @@ let rec statements b slots targets stmts =
         (* Output evaluates all inputs before emitting any bytes. This matters
            for nested calls and for an argument that itself panics. *)
         output b Print [bytes prefix; x; bytes suffix];
+        (* No return edge follows a terminal panic. Release this frame's
+           owned values after the payload has been evaluated and printed. *)
+        List.iter (release_storage b) slots;
         instr b "call void @gc_panic_exit()";
         finish b "unreachable"
     | If (test, yes, no) ->
@@ -972,7 +1143,9 @@ let emit_function b fn =
   (* A return may bypass any local declaration, so cleanup must be safe
      for all slots, even those that have not executed a Set yet. *)
   List.iter (fun (v : var) -> if managed v.ty then store b v "zeroinitializer") fn.locals;
-  statements b slots [] fn.body;
+  (match fn.body with
+   | [Bridge key] -> bridge b fn slots key
+   | _ -> statements b slots [] fn.body);
   if not b.closed then (
     if fn.results = [] then return b slots []
     else finish b "unreachable");

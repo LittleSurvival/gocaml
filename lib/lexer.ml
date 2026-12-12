@@ -4,6 +4,7 @@ type kind =
   | Symbol of string   (* keywords or punctuation *)
   | Ident of string
   | Number of Z.t
+  | FloatLit of string
   | RuneLit of int
   | StringLit of string
   | Eof
@@ -57,7 +58,7 @@ let keyword = function
   | _ -> false
 
 let ends_statement = function
-  | Ident _ | Number _ | RuneLit _ | StringLit _
+  | Ident _ | Number _ | FloatLit _ | RuneLit _ | StringLit _
   | Symbol ("break" | "continue" | "fallthrough" | "return" | "++" | "--" | ")" | "]" | "}") -> true
   | _ -> false
 
@@ -166,29 +167,62 @@ let number s =
     | '0', ('x'|'X') -> 16, 2
     | '0', ('b'|'B') -> 2, 2
     | '0', ('o'|'O') -> 8, 2
-    | '0', ('0'..'9'|'_') -> 8, 1
     | _ -> 10, 0
   in
+  (* A leading zero only denotes octal once we know this is an integer.
+     For example, 09 is invalid but 09e1 is a decimal float. *)
+  let leading_zero = prefix=0 && peek s 0='0' in
   s.offset <- s.offset + prefix;
-  if peek s 0 = '_' then advance s;
-  let start = s.offset in
-  let rec digits () =
-    match peek s 0 with
-    | c when digit c < base -> advance s; digits ()
-    | '_' ->
-        if digit (peek s 1) >= base then error (position s) "'_' must separate digits";
-        advance s;
-        digits ()
-    | '0'..'9' as c -> error (position s) "invalid digit %c in base %d" c base
-    | '.' | 'e' | 'E' | 'p' | 'P' -> error at "floating-point literals are not supported"
-    | 'i' -> error at "imaginary literals are not supported"
-    | _ -> ()
+  let digits radix allow_prefix_separator =
+    let start = s.offset in
+    let rec scan () =
+      match peek s 0 with
+      | c when digit c < radix -> advance s; scan ()
+      | '_' ->
+          if (s.offset=start && not allow_prefix_separator) || digit (peek s 1) >= radix then
+            error (position s) "'_' must separate digits";
+          advance s; scan ()
+      | '0'..'9' as c -> error (position s) "invalid digit %c in base %d" c radix
+      | _ -> s.offset > start
+    in
+    scan ()
   in
-  if digit (peek s 0) >= base then error (position s) "expected base-%d digit" base;
-  digits ();
+  let integer = digits base (prefix<>0) in
+  let dot = peek s 0='.' in
+  let fraction = dot && (
+    if base=2 || base=8 then error (position s) "invalid radix point in base %d" base;
+    advance s;
+    digits base false)
+  in
+  if not (integer || fraction) then error (position s) "expected base-%d digit" base;
+  let exponent = match peek s 0 with
+    | ('e'|'E'|'p'|'P') as e ->
+        let wanted = if e='e' || e='E' then 10 else 16 in
+        if base<>wanted then error (position s) "exponent %c requires base %d" e wanted;
+        advance s;
+        if peek s 0='+' || peek s 0='-' then advance s;
+        if not (digits 10 false) then error (position s) "expected exponent digits";
+        true
+    | _ when dot && base=16 -> error (position s) "hexadecimal float requires a p exponent"
+    | _ -> false
+  in
+  if peek s 0='i' then error at "imaginary literals are not supported";
   (* Match the Go 1.22 types2/expr.go limit before allocating a bignum. *)
-  if s.offset - literal_start > 10_000 then error at "excessively long integer literal";
-  Number (Z.of_substring_base base s.source ~pos:start ~len:(s.offset - start))
+  let len = s.offset - literal_start in
+  if len > 10_000 then error at "excessively long numeric literal";
+  if dot || exponent then FloatLit (String.sub s.source literal_start len)
+  else (
+    if leading_zero then
+      for i = literal_start+1 to s.offset-1 do
+        match s.source.[i] with
+        | '8'|'9' as c ->
+            error {at with column=at.column+i-literal_start} "invalid digit %c in base 8" c
+        | _ -> ()
+      done;
+    let radix = if leading_zero then 8 else base in
+    let start = literal_start+prefix in
+    let start = if s.source.[start]='_' then start+1 else start in
+    Number (Z.of_substring_base radix s.source ~pos:start ~len:(s.offset-start)))
 
 let escape s quote =
   let at = position s in
@@ -292,7 +326,7 @@ let next s : token =
           | '"' | '\'' as q -> quoted s q
           | '`' -> raw_string s
           | '0'..'9' -> number s
-          | '.' when digit (peek s 1) < 10 -> error at "floating-point literals are not supported"
+          | '.' when digit (peek s 1) < 10 -> number s
           | _ when is_ident_char s true -> identifier s
           | _ -> operator s
         in

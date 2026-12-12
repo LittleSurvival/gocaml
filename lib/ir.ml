@@ -1,4 +1,5 @@
 type typ = Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr | Bool | String
+  | Handle of string | Float32 | Float64
   | Array of int * typ
   | SliceTy of typ
   | Struct of (string * typ) list
@@ -16,7 +17,8 @@ let rec representation ty = match underlying ty with
 
 let width ty = match underlying ty with
   | Int8 | Uint8 -> 8 | Int16 | Uint16 -> 16 | Int32 | Uint32 -> 32
-  | Int | Uint | Int64 | Uint64 | Uintptr -> 64
+  | Float32 -> 32
+  | Int | Uint | Int64 | Uint64 | Uintptr | Float64 | Handle _ -> 64
   | Defined _ -> assert false
   | Bool | String | Array _ | SliceTy _ | Struct _ | UntypedNil -> invalid_arg "non-integer width"
 let signed ty = match underlying ty with Int | Int8 | Int16 | Int32 | Int64 -> true | _ -> false
@@ -25,11 +27,12 @@ let integer ty = match underlying ty with
   | _ -> false
 
 type var = { id : int; ty : typ; global : bool }
-type value = Number of Z.t | Boolean of bool | Bytes of string
+type value = Number of Z.t | Boolean of bool | Bytes of string | Float of float
 type expr = { ty : typ; op : operation }
 and operation =
   | Const of value
-  | Nil (* typed slice nil at the erasure boundary *)
+  | Callback of string (* address of a compiled, non-capturing function *)
+  | Nil (* typed slice or handle nil at the erasure boundary *)
   | Make of expr * expr option
   | Cap of expr
   | View of expr * expr option * expr option * expr option
@@ -57,6 +60,7 @@ type target =
   | SliceElement of expr * expr
   | FieldSlot of var * int
 type stmt =
+  | Bridge of string (* complete body of a synthetic external wrapper *)
   | Fresh of var (* rebind an array variable, preserving its current value *)
   | SliceUpdate of expr * expr * string * expr
   | Clear of expr

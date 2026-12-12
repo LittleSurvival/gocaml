@@ -4,7 +4,7 @@ open Ir
 
 let require reason ok = if not ok then failwith ("invalid IR: " ^ reason)
 let var_type (v:var) = v.ty
-let ordered t = integer t || t=String
+let ordered t = Term.numeric t || t=String
 let array = function
   | Array (size,ty) when size>=0 && size<=4096 && (integer ty || ty=Bool) -> size,ty
   | _ -> failwith "invalid IR: array type"
@@ -52,12 +52,19 @@ let check (p:program) =
       let int x = require "integer operand" (integer (expr x)) in
       let string x = require "string operand" (expr x=String) in
       (match e.op with
+       | Callback name ->
+           let scalar = function Handle _ | Int | Uint | Int64 | Uint64 | Uintptr -> true | _ -> false in
+           require "scalar callback signature" (e.ty=Uintptr &&
+             match Hashtbl.find_opt funcs name with
+             | Some (args,[result]) -> List.length args<=3 && List.for_all scalar (result::args)
+             | _ -> false)
        | Const (Number n) -> require "integer literal" (integer e.ty && Term.in_range e.ty n)
+       | Const (Float n) -> require "float literal" (Term.floating e.ty && Float.is_finite n)
        | Const (Boolean _) -> require "boolean literal" (e.ty=Bool)
        | Const (Bytes _) -> require "string literal" (e.ty=String)
        | Load v -> var v; require "load" (v.ty=e.ty)
        | Field (x,i) -> require "field read" (e.ty=field_type (expr x) i)
-       | Nil -> ignore (slice e.ty)
+       | Nil -> (match e.ty with Handle _ -> () | _ -> ignore (slice e.ty))
        | Make (n,m) -> ignore (slice e.ty); int n; Option.iter int m
        | Cap x -> ignore (slice (expr x)); require "capacity" (e.ty=Int)
        | View (x,lo,hi,m) ->
@@ -89,22 +96,25 @@ let check (p:program) =
            require "unary" (match op with
              | "!" -> e.ty=Bool
              | "min" | "max" -> ordered e.ty
-             | _ -> integer e.ty && List.mem op ["+";"-";"^"])
+             | "+" | "-" -> Term.numeric e.ty
+             | _ -> integer e.ty && op="^")
        | Binary (op,x,y) ->
            let a = expr x and b = expr y in
            require "binary" (match op with
              | "<<" | ">>" -> integer a && integer b && e.ty=a
              | "&&" | "||" -> a=Bool && b=Bool && e.ty=Bool
              | "==" | "!=" -> a=b && e.ty=Bool &&
-                 (match a with SliceTy _ -> x.op=Nil || y.op=Nil | _ -> true)
+                 (match a with SliceTy _ | Handle _ -> x.op=Nil || y.op=Nil | _ -> true)
              | "<" | ">" | "<=" | ">=" -> a=b && ordered a && e.ty=Bool
              | "+" | "min" | "max" -> a=b && a=e.ty && ordered a
-             | "-" | "*" | "/" | "%" | "|" | "&" | "^" | "&^" -> integer a && a=b && a=e.ty
+             | "-" | "*" | "/" -> Term.numeric a && a=b && a=e.ty
+             | "%" | "|" | "&" | "^" | "&^" -> integer a && a=b && a=e.ty
              | _ -> false)
        | Convert x ->
            let a = expr x in
            require "conversion" (a=e.ty || Term.text_conversion a e.ty ||
-                                 integer a && (integer e.ty || e.ty=String))
+                                 (match a,e.ty with Handle _,Handle _ -> true | _ -> false) ||
+                                 Term.numeric a && Term.numeric e.ty || integer a && e.ty=String)
        | Len x ->
            let t = expr x in
            if t<>String then ignore (element t);
@@ -143,6 +153,12 @@ let check (p:program) =
         (if op="<<" || op=">>" then integer b
          else t=b && List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^"])) in
     let rec block controls = List.iter (function
+      | Bridge key ->
+          require "library bridge body" (f.body=[Bridge key] && f.locals=[] &&
+            String.starts_with ~prefix:"$std" f.name &&
+            List.length (String.split_on_char '\t' key)=1+List.length f.params);
+          List.iter (function Struct _ | UntypedNil | Defined _ -> require "bridge type" false
+                             | _ -> ()) (List.map var_type f.params @ f.results)
       | Fresh v -> var v; require "fresh global" (not v.global); ignore (array v.ty)
       | Assign (targets,values) ->
           let ts = rhs values in
@@ -162,10 +178,11 @@ let check (p:program) =
           List.iter2 (fun v ty -> Option.iter (fun v ->
             var v; require "store" (v.ty=ty)) v) vs ts
       | Invoke (name,args,ts) -> call name args ts
-      | Output (_,xs) -> List.iter (fun e -> ignore (expr e)) xs
+      | Output (_,xs) -> List.iter (fun e -> match expr e with
+          | Handle _ | Float32 | Float64 -> require "native print type" false | _ -> ()) xs
       | Panic (_,x) ->
           let t = expr x in
-          require "panic payload" (ordered t || t=Bool)
+          require "panic payload" (integer t || t=String || t=Bool)
       | If (cond,yes,no) -> test cond; block controls yes; block controls no
       | Loop (cond,body,post) ->
           Option.iter test cond; block (`Loop::controls) body; block (`Loop::controls) post

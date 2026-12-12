@@ -3,11 +3,32 @@ ifneq ($(wildcard $(GO122)/go),)
 export PATH := $(GO122):$(PATH)
 endif
 
-.PHONY: all test check clean bench
-all:
+.PHONY: all core stdlib test test-stdlib check clean bench
+all: core stdlib
+
+core:
 	dune build bin/main.exe
 	install -m 755 _build/default/bin/main.exe gocaml.tmp
 	mv -f gocaml.tmp gocaml
+
+stdlib: _stdlib/catalog.tsv _stdlib/catalog-cgo.tsv _stdlib/libgocamlstd.a
+
+_stdlib/catalog.tsv _stdlib/catalog-cgo.tsv _stdlib/libgocamlstd.a &: stdlib/generate.go stdlib/bridge.go
+	@go version | grep -q 'go1.22.12 linux/amd64' || { echo 'Standard library requires Linux Go 1.22.12 (or make core)'; exit 1; }
+	mkdir -p _stdlib
+	GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local go run stdlib/generate.go _stdlib
+	cp stdlib/bridge.go _stdlib/bridge.go
+	cd _stdlib && GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1 go build -trimpath -buildmode=c-archive -ldflags='-s -w' -o libgocamlstd.tmp.a bridge.go exports.go
+	mv -f _stdlib/libgocamlstd.tmp.a _stdlib/libgocamlstd.a
+
+test-stdlib: all
+	sh tests_frontend/sdk.sh
+	python3 integration/stdlib_cli.py
+	python3 integration/stdlib_features.py
+	python3 tests_backend/bridge/run.py
+	python3 tests_backend/bridge/live.py --sanitize-generated
+	python3 tests/stdlib.py --link-imports --json _build/stdlib-api.json
+	python3 tests/stdlib_survey.py --api-report _build/stdlib-api.json --json _build/stdlib-survey.json
 
 check: all
 	dune runtest
@@ -24,4 +45,4 @@ bench: all
 
 clean:
 	dune clean
-	rm -f gocaml
+	rm -f gocaml _stdlib/libgocamlstd.a _stdlib/catalog.tsv _stdlib/catalog-cgo.tsv _stdlib/exports.go _stdlib/bridge.go _stdlib/libgocamlstd.tmp.h

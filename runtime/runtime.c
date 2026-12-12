@@ -45,9 +45,113 @@ static unsigned char *allocate(uint64_t len) {
     return base + sizeof count;
 }
 
+/* External slice data has no reference-count word before its first byte.
+ * Keep a separate table, keyed by the exact pinned Go data address. No Go
+ * symbol is required when linking the runtime alone. The wrapper supplies
+ * the unpin function only when importing a slice. This table, like all
+ * other owner counts in this runtime, is used by a single program thread. */
+typedef void (*unpin_fn)(uint64_t);
+typedef struct pinned_owner {
+    unsigned char *data;
+    uint64_t refs;
+    unpin_fn unpin;
+    struct pinned_owner *next;
+} pinned_owner;
+
+static pinned_owner **pins;
+static size_t pin_count, pin_capacity;
+
+static size_t pin_index(const unsigned char *data, size_t capacity) {
+    uint64_t key = (uintptr_t)data;
+    key ^= key >> 33;
+    key *= UINT64_C(0xff51afd7ed558ccd);
+    key ^= key >> 33;
+    return key & (capacity - 1);
+}
+
+static pinned_owner **find_pin(const unsigned char *data) {
+    pinned_owner **entry = &pins[pin_index(data, pin_capacity)];
+    while (*entry && (*entry)->data != data)
+        entry = &(*entry)->next;
+    return entry;
+}
+
+static void grow_pins(void) {
+    if (pin_capacity > SIZE_MAX / sizeof(*pins) / 2)
+        panic("too many pinned buffers");
+    size_t capacity = pin_capacity ? pin_capacity * 2 : 16;
+    pinned_owner **buckets = calloc(capacity, sizeof(*pins));
+    if (!buckets)
+        panic("out of memory");
+    for (size_t i = 0; i < pin_capacity; ++i) {
+        pinned_owner *owner = pins[i];
+        while (owner) {
+            pinned_owner *next = owner->next;
+            size_t index = pin_index(owner->data, capacity);
+            owner->next = buckets[index];
+            buckets[index] = owner;
+            owner = next;
+        }
+    }
+    free(pins);
+    pins = buckets;
+    pin_capacity = capacity;
+}
+
+static void retain_pin(pinned_owner *owner) {
+    if (owner->refs == UINT64_MAX)
+        panic("reference count overflow");
+    ++owner->refs;
+}
+
+static void import_pin(unsigned char *data, unpin_fn unpin) {
+    if (!data || !unpin)
+        panic("invalid pinned bridge result");
+    if (pin_count) {
+        pinned_owner *owner = *find_pin(data);
+        if (owner) {
+            /* Each export carries one pin. Keep a single pin until all
+             * imported descriptors sharing this address have gone away. */
+            retain_pin(owner);
+            unpin((uintptr_t)data);
+            return;
+        }
+    }
+    if (pin_count == pin_capacity)
+        grow_pins();
+    size_t index = pin_index(data, pin_capacity);
+    pinned_owner *owner = malloc(sizeof(*owner));
+    if (!owner)
+        panic("out of memory");
+    *owner = (pinned_owner){data, 1, unpin, pins[index]};
+    pins[index] = owner;
+    ++pin_count;
+}
+
+static void release_pin(pinned_owner **entry) {
+    pinned_owner *owner = *entry;
+    if (--owner->refs)
+        return;
+    *entry = owner->next;
+    if (--pin_count == 0) {
+        free(pins);
+        pins = NULL;
+        pin_capacity = 0;
+    }
+    owner->unpin((uintptr_t)owner->data);
+    free(owner);
+}
+
 void gc_retain(unsigned char *data) {
     if (!data)
         return;
+    if (pin_count) {
+        pinned_owner *owner = *find_pin(data);
+        if (owner) {
+            retain_pin(owner);
+            return;
+        }
+    }
     uint64_t count;
     unsigned char *base = data - sizeof count;
     memcpy(&count, base, sizeof count);
@@ -62,6 +166,13 @@ void gc_retain(unsigned char *data) {
 void gc_release(unsigned char *data) {
     if (!data)
         return;
+    if (pin_count) {
+        pinned_owner **entry = find_pin(data);
+        if (*entry) {
+            release_pin(entry);
+            return;
+        }
+    }
     uint64_t count;
     unsigned char *base = data - sizeof count;
     memcpy(&count, base, sizeof count);
@@ -209,7 +320,23 @@ static uint64_t max_elements(uint64_t width) {
     return (UINT64_C(1) << 48) / width;
 }
 
+/* Programs linked without the library archive use only the local allocator.
+ * Library-enabled programs may lend this backing to a Go object that retains
+ * it after the call. A zeroed pinned allocation keeps that lifetime visible
+ * to the Go collector even after the last native reference goes away. */
+extern uint64_t gocaml_backing(uint64_t nbytes) __attribute__((weak));
+extern void gocaml_unpin(uint64_t data) __attribute__((weak));
+
 static unsigned char *backing(uint64_t capacity, uint64_t width) {
+    if (capacity > max_elements(width))
+        panic("slice allocation too large");
+    if (capacity && gocaml_backing && gocaml_unpin) {
+        unsigned char *data = (unsigned char *)(uintptr_t)gocaml_backing(capacity * width);
+        if (!data || (uintptr_t)data % width)
+            panic("invalid bridge backing allocation");
+        import_pin(data, gocaml_unpin);
+        return data;
+    }
     /* Even make([]T,0) is non-nil. The extra byte gives empty slices
      * a valid, distinct-from-null root. Leave capacity slack zeroed. */
     uint64_t bytes = capacity ? capacity * width : 1;
@@ -361,4 +488,100 @@ uint64_t gc_copy(unsigned char *dst, uint64_t dlen,
 void gc_clear(unsigned char *data, uint64_t count, uint64_t width) {
     if (count)
         memset(data, 0, count * width);
+}
+
+/* Standard library result slots are [tag, data, length, capacity, owner].
+ * The bridge copies newly returned strings/arrays/slices into malloc storage.
+ * An aliased slice names an input owner and must stay within the mirrored
+ * backing. The sentinel owner 1 indicates a Go-pinned external slice. */
+static uint64_t bridge_width(uint64_t tag) {
+    switch (tag) {
+    case 3: case 4: case 12: return 1;
+    case 5: case 6: return 2;
+    case 7: case 8: case 14: return 4;
+    case 1: case 2: case 9: case 10: case 11: case 15: case 16: return 8;
+    default: panic("invalid bridge scalar tag");
+    }
+}
+
+static void import_alias(gc_header *out, const uint64_t *s, uint64_t width,
+                         const uint64_t *args, uint64_t argc) {
+    uint64_t root = s[4];
+    if (s[1] < root || (s[1] - root) % width)
+        panic("invalid bridge slice offset");
+    uint64_t offset = (s[1] - root) / width;
+    for (uint64_t i = 0; i < argc; ++i) {
+        const uint64_t *arg = args + 5 * i;
+        if (arg[0] != s[0] || arg[4] != root)
+            continue;
+        uint64_t end = (arg[1] - root) / width + arg[3];
+        if (offset <= end && s[3] <= end - offset) {
+            unsigned char *owner = (unsigned char *)(uintptr_t)root;
+            gc_retain(owner);
+            *out = (gc_header){owner, offset, s[2], s[3]};
+            return;
+        }
+    }
+    panic("invalid bridge slice alias");
+}
+
+void gocaml_import(void *out, const uint64_t *s, uint64_t tag, uint64_t array_len,
+                   const uint64_t *args, uint64_t argc, unpin_fn unpin) {
+    if (s[0] != tag)
+        panic("invalid bridge result tag");
+    if (s[4] && (tag < 100 || tag >= 200))
+        panic("unexpected bridge owner");
+    if (tag < 100 && tag != 13) {
+        /* Linux/amd64 is little-endian. The low bytes are the integer
+         * representation or the original IEEE-754 bits. A handle arrives
+         * with one owned reference, so there is no retain here. */
+        if (tag == 12 && s[1] > 1)
+            panic("invalid bridge boolean");
+        memcpy(out, s + 1, bridge_width(tag));
+        return;
+    }
+    unsigned char *data = (unsigned char *)(uintptr_t)s[1];
+    uint64_t len = s[2], cap = s[3];
+    if (len && !data)
+        panic("missing bridge data");
+    if (!s[4] && pin_count && *find_pin(data))
+        panic("missing pinned bridge owner");
+    if (tag == 13) {
+        unsigned char *copy = allocate(len);
+        if (len)
+            memcpy(copy, data, len);
+        unsigned char *dst = out;
+        memcpy(dst, &copy, sizeof copy);
+        memcpy(dst + sizeof copy, &len, sizeof len);
+    } else if (tag >= 200) {
+        uint64_t width = bridge_width(tag - 200);
+        if (len != array_len || len > max_elements(width))
+            panic("invalid bridge array size");
+        if (len)
+            memcpy(out, data, len * width);
+    } else {
+        uint64_t width = bridge_width(tag - 100);
+        if (len > cap || cap > max_elements(width) || (cap && !data))
+            panic("invalid bridge slice size");
+        if (s[4] == 1) {
+            if (!cap || s[1] % width)
+                panic("invalid pinned bridge slice");
+            import_pin(data, unpin);
+            *(gc_header *)out = (gc_header){data, 0, len, cap};
+            return;
+        }
+        if (s[4]) {
+            import_alias(out, s, width, args, argc);
+            return;
+        }
+        gc_header *slice = out;
+        if (!data) {
+            *slice = (gc_header){0};
+            return;
+        }
+        gc_make(slice, len, cap, width);
+        if (cap)
+            memcpy(slice->root, data, cap * width);
+    }
+    free(data);
 }

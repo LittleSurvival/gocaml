@@ -4,6 +4,7 @@ let canonical = function
   | Ident name -> "id:" ^ name
   | Symbol text -> text
   | Number value -> "int:" ^ Z.to_string value
+  | FloatLit text -> "float:" ^ text
   | RuneLit value -> "rune:" ^ string_of_int value
   | StringLit text -> "str:" ^ text
   | Eof -> "EOF"

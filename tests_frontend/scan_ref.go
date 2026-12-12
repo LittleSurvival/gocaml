@@ -30,6 +30,9 @@ func main() {
 		input.WriteString(gaps[rng.Intn(len(gaps))])
 		input.WriteString(words[rng.Intn(len(words))])
 	}
+	for _, lit := range strings.Fields("1. .5 0.99 00_9.0 08e1 3_0.1_2E-0_2 0x.8p0 0X_1.fp+10 0x1P1 0x1.p-1_0") {
+		input.WriteString("\n" + lit)
+	}
 	buf := []byte(input.String())
 	if err := os.WriteFile(os.Args[1], buf, 0600); err != nil {
 		panic(err)
@@ -53,6 +56,8 @@ func main() {
 				panic(lit)
 			}
 			value = "int:" + z.String()
+		case token.FLOAT:
+			value = "float:" + lit
 		case token.CHAR:
 			r, _, _, err := strconv.UnquoteChar(lit[1:], '\'')
 			if err != nil {

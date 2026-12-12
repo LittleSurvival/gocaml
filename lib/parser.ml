@@ -30,6 +30,7 @@ let unexpected p wanted =
   let got = match p.token.it with
     | Eof -> "end of input"
     | Number _ -> "integer"
+    | FloatLit _ -> "float"
     | RuneLit _ -> "rune"
     | StringLit _ -> "string"
     | Ident id | Symbol id -> "'" ^ id ^ "'"
@@ -115,11 +116,11 @@ and binary minimum p =
 and unary p =
   let at = here p in
   match p.token.it with
-  | Symbol (("+" | "-" | "!" | "^") as op) ->
+  | Symbol (("+" | "-" | "!" | "^" | "&") as op) ->
       bump p;
       let arg = nested p unary in
       {at;it=Unary (op,arg)}
-  | Symbol ("&" | "*" | "<-") -> error at "pointer and channel operations are not supported"
+  | Symbol ("*" | "<-") -> error at "pointer and channel operations are not supported"
   | _ -> postfix p (atom p)
 and atom p =
   let at = here p in
@@ -129,6 +130,7 @@ and atom p =
         if p.named_literals && is p "{" then NamedLit ({at;it=x}, elements p)
         else Name x
     | Number n -> bump p; Int n
+    | FloatLit text -> bump p; Float text
     | RuneLit r -> bump p; Rune r
     | StringLit s -> bump p; String s
     | Symbol "(" ->
@@ -152,6 +154,11 @@ and atom p =
         if is p "{" then StructLit (typ,elements p)
         else if is p "(" || is p ")" || is p "," then TypeExpr typ
         else unexpected p "struct literal or type conversion"
+    | Symbol "map" ->
+        let typ = map_type p in
+        if is p "{" then MapLit (typ,elements p)
+        else if is p "(" || is p ")" || is p "," then TypeExpr typ
+        else unexpected p "map literal or type conversion"
     | Symbol "func" -> error at "function literals are not supported"
     | _ -> unexpected p "expression"
   in
@@ -170,7 +177,11 @@ and postfix p e =
   | Symbol "." ->
       bump p;
       let field = ident p in
-      nested p (fun p -> postfix p {at;it=Selector (e,field)})
+      let it = match e.it with
+        | Name x when p.named_literals && is p "{" ->
+            StructLit (Qualified ({at;it=x},field),elements p)
+        | _ -> Selector (e,field) in
+      nested p (fun p -> postfix p {at;it})
   | Symbol "[" ->
       bump p;
       let first = if is p ":" then None else Some (inner_expression p) in
@@ -224,6 +235,14 @@ and struct_type p =
     )
   in
   fields []
+and map_type p =
+  let at = here p in
+  need p "map";
+  need p "[";
+  let key = nested p parse_type in
+  need p "]";
+  let value = nested p parse_type in
+  Map (at,key,value)
 and parse_type p =
   if eat p "(" then (
     let t = nested p parse_type in
@@ -234,13 +253,16 @@ and parse_type p =
     let extent,typ = sequence_head p in
     sequence_type at extent typ
   ) else if is p "struct" then struct_type p
+  else if is p "map" then map_type p
   else if is p "*" then error (here p) "pointer types are not supported"
-  else Named (ident p)
+  else
+    let first = ident p in
+    if eat p "." then Qualified (first,ident p) else Named first
 
 let expressions p = nonempty_list p expression
 
 let starts_type p =
-  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct" | "*") -> true | _ -> false
+  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct" | "map" | "*") -> true | _ -> false
 
 (* After the first bare identifier, a comma may separate parameter names
    or unnamed types. An explicitly named parameter resolves this for the
@@ -252,7 +274,8 @@ let parameters p =
     | Ident _ ->
         let first = ident p in
         if is p "..." then error (here p) "variadic parameters are not supported";
-        if starts_type p then Some first, Some (parse_type p)
+        if eat p "." then None, Some (Qualified (first,ident p))
+        else if starts_type p then Some first, Some (parse_type p)
         else Some first, None
     | _ -> None, Some (parse_type p)
   in
@@ -268,10 +291,10 @@ let parameters p =
          | Some typ -> resolve current ((Some id,typ)::acc) rest)
     | (None,Some typ)::_ when named ->
         let rec location = function
-          | Named id -> id.at
+          | Named id | Qualified (id,_) -> id.at
           | Array (length,_) -> length.at
           | SliceType elem -> location elem
-          | Struct (at,_) -> at
+          | Struct (at,_) | Map (at,_,_) -> at
         in
         error (location typ) "mixed named and unnamed parameters"
     | (Some id,None)::rest -> resolve None ((None,Named id)::acc) rest

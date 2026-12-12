@@ -3,12 +3,15 @@ type 'a node = { at : loc; it : 'a }
 type ident = string node
 type typ =
   | Named of ident
+  | Qualified of ident * ident
   | Array of expr * typ
   | SliceType of typ
+  | Map of loc * typ * typ
   | Struct of loc * (ident list * typ) list
 and expr = expr_kind node
 and expr_kind =
   | Int of Z.t
+  | Float of string
   | Rune of int
   | String of string
   | Name of string
@@ -25,6 +28,7 @@ and expr_kind =
   | Spread of expr
   | NamedLit of ident * (expr option * expr) list
   | StructLit of typ * (expr option * expr) list
+  | MapLit of typ * (expr option * expr) list
   | Paren of expr
 
 type alias = ident * bool * typ (* true for = aliases, false for defined types *)

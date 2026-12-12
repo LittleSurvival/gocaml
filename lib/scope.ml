@@ -3,7 +3,7 @@ open Diagnostic
 module I = Ir
 
 type signature = { symbol : string; inputs : I.typ list; outputs : I.typ list }
-type binding = Variable of I.var | Constant of Term.t | Function of signature | Alias of I.typ | Import
+type binding = Variable of I.var | Constant of Term.t | Function of signature | Alias of I.typ | Import of string
 type entry = {
   binding : binding Lazy.t;
   ident : ident;
@@ -15,6 +15,7 @@ type dependency = Global of int | Calls of string
 type control = { label : string option; start : loc; loop : bool }
 type context = {
   serial : int ref;
+  bridges : I.func list ref;
   methods : (int * string, signature Lazy.t) Hashtbl.t;
   scopes : scope list;
   locals : I.var list ref;

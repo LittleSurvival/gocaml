@@ -87,6 +87,49 @@ let () =
       {it=Assign (_,_,[{it=Int e;_}]);_}] ->
        assert (List.map Z.to_int [a;b;c;d;e] = [2;8;63;255;7])
    | _ -> failwith "integer bases");
+  let floats = ["1."; ".5"; "0.99"; "00_9.0"; "08e1"; "3_0.1_2E-0_2";
+                "0x.8p0"; "0X_1.fp+10"; "0x1P1"; "0x1.p-1_0"] in
+  List.iter (fun literal ->
+    match statements ("x := " ^ literal ^ "\ny := x") with
+    | [{it=Assign (_,_,[{it=Float text;_}]);_}; {it=Assign _;_}] when text=literal -> ()
+    | _ -> failwith ("float spelling or semicolon: " ^ literal)) floats;
+  let f = parse "package p\nimport t \"time\"\ntype D = t.Duration\nvar values []t.Time\n\
+                 func f(t.Time, t.Duration) (t.Time, error) {}\nfunc g(a,b t.Time) t.Duration {}" in
+  (match f.aliases,f.globals,f.funcs with
+   | [_,true,Qualified ({it="t";_},{it="Duration";_})],
+     [{annotation=Some (SliceType (Qualified _));_}],
+     [{params=[None,Qualified _;None,Qualified _];results=[None,Qualified _;None,Named _];_};
+      {params=[Some _,Qualified _;Some _,Qualified _];results=[None,Qualified _];_}] -> ()
+   | _ -> failwith "qualified type names and parameter groups");
+  let f = parse "package p\ntype Set map[int]bool\nvar table map[string][]string\n\
+                 func f(a,b map[string]int) map[int]map[string]int {return map[int]map[string]int{0:a,1:b}}" in
+  (match f.aliases,f.globals,f.funcs with
+   | [_,false,Map (_,Named _,Named _)],
+     [{annotation=Some (Map (_,Named _,SliceType _));_}],
+     [{params=[Some _,Map _;Some _,Map _];results=[None,Map (_,_,Map _)];
+       body=[{it=Return [{it=MapLit (Map _,[Some _,_;Some _,_]);_}];_}];_}] -> ()
+   | _ -> failwith "map signatures, literals and nested declarations");
+  (match statements "m := make(map[string]int, 4); var x map[int]string; m[\"x\"] = 2; maps.Copy(m, maps.Clone(m))" with
+   | [{it=Assign (_,_,[{it=Call (_,[{it=TypeExpr (Map _);_};_]);_}]);_};
+      {it=Decl [{annotation=Some (Map _);_}];_};{it=Assign ([{it=Index _;_}],_,_);_};
+      {it=Expr {it=Call ({it=Selector _;_},[_;{it=Call _;_}]);_};_}] -> ()
+   | _ -> failwith "make, index and library calls on maps");
+  (match statements "var m map[p.Key][]q.Value; m = make(map[p.Key][]q.Value)" with
+   | [{it=Decl [{annotation=Some (Map (at,Qualified (pkg,key),SliceType (Qualified (_,value))));_}];_};
+      {it=Assign (_,_,[{it=Call (_,[{it=TypeExpr (Map _);_}]);_}]);_}] ->
+       assert (at.line=3 && at.column=7 && pkg.it="p" && key.it="Key" && value.it="Value")
+   | _ -> failwith "qualified map key/value types and make without a size");
+  (match statements "m := map[string]float64{\"x\": -.5e+2, \"y\": 0xF.8p-1,}; z := m[\"x\"] + 0.25" with
+   | [{it=Assign (_,_,[{it=MapLit (_,
+        [Some _,{it=Unary ("-",{it=Float ".5e+2";_});_};
+         Some _,{it=Float "0xF.8p-1";_}]);_}]);_};
+      {it=Assign (_,_,[{it=Binary ("+",{it=Index _;_},{it=Float "0.25";_});_}]);_}] -> ()
+   | _ -> failwith "map values preserve float tokens and unary signs");
+  (match statements "var d time.\nDuration; d = time.Duration(1)" with
+   | [{it=Decl [{annotation=Some (Qualified (_,{at;it="Duration"}));_}];_};
+      {it=Assign (_,_,[{it=Call ({it=Selector _;_},_);_}]);_}] ->
+       assert (at.line=4 && at.column=1)
+   | _ -> failwith "qualified declaration and selector call");
   let raw = "`one\r\ntwo\r`" in
   (match statements ({|x,y,z,w := "\xFF\u00ff\377\x00\U0001F63A", '🐱', '\377', |} ^ raw) with
    | [{it=Assign (_,_,[{it=String x;_};{it=Rune y;_};{it=Rune z;_};{it=String w;_}]);_}] ->
@@ -163,6 +206,9 @@ let () =
       "for range 10 {}; for i := range n {}; for i,k = range s {}";
       "for {}; for ;; {}; for ; b; {}; for ok && ready() {}";
       "switch {}; switch true {}; switch ; {}; switch f(); {}";
+      "m:=map[string]int{\"x\":1, \"y\":2,}; _=maps.Equal(m,maps.Clone(m))";
+      "var m = make(map[string][]string); m[\"x\"]=[]string{\"y\"}";
+      "if m:=map[string]int{}; m!=nil { maps.Copy(m,m) }";
       "var p struct{x, y int; data []byte}; p.x++; p.y += 2";
       "type A struct{ x int }; a := A{1}; if a == (A{1}) { a.x++ }";
       "if struct {b bool}{true}.b { _ = struct{}{} }";
@@ -217,6 +263,13 @@ let () =
       "package p\nfunc f() { switch {x++} }";
       "package p\nfunc f() { switch x = 1 {} }";
       "package p\nvar a [...]int"; "package p\nvar a []";
+      "package p\nvar m map[]int"; "package p\nvar m map[string]";
+      "package p\nvar m = map[string]int{\"a\":}"; "package p\nvar m=map[int]int{:2}";
+      "package p\nvar m = make(map[int)"; "package p\nvar m = map[int]int{1:2 3:4}";
+      "package p\nvar m map[p.]int"; "package p\nvar m map[p.Key]q.";
+      "package p\nvar d time\n.Duration"; "package p\nvar d time..Duration";
+      "package p\nfunc f(a p.T, q.V) {}"; "package p\nfunc f() p.T.U {}";
+      "package p\nvar m = map[int]float64{1:0x.8}"; "package p\nvar m=map[int]int{1:2\n}";
       "package p\nvar a = [1]int{1\n}"; "package p\nvar a = [1]int{0:}";
       "package p\nvar a = [2]int{,,}"; "package p\nvar a = [2]{}";
       "package p\nvar a = [2]int{1 2}"; "package p\nvar a = [2]int";
@@ -235,6 +288,8 @@ let () =
       "package p\n/*"; "package p //\x00"; "package p\n// \xef\xbb\xbf" ];
   List.iter (fun literal -> expect_error ("package p\nvar x = " ^ literal))
     [ "0b"; "0b2"; "0O8"; "0X_"; "0x_1_"; "08"; "0__1"; "0_x1"; "1__2"; "123_";
+      "1._2"; "1_.2"; "1e"; "1e+"; "1e_2"; "1_e2"; "1e2_"; "0o7.1"; "0b1e2";
+      "1p2"; "0x.p1"; "0x_.1p2"; "0x1.2"; "0x1p"; "0x1p-"; "0x1p_2"; "1.2i";
       "''"; "'aa'"; {|'\400'|}; {|'\uDEAD'|}; {|'\U00110000'|}; {|'\0'|}; {|'\"'|};
       {|"\'"|}; {|"\q"|}; {|"\x"|}; "\"\n\""; "`unterminated"; "'"; "\"\" \"\"";
       "\xff"; "e\xcc\x81"; "🍏" ];
@@ -244,6 +299,7 @@ let () =
     | Error errors -> List.map (fun (at,_) -> at.Diagnostic.line) errors
   in
   assert (lines "package p\nfunc f(){\nx := ;\ny := ;\n}\nvar z = ;" = [3;4;6]);
+  assert (lines "package p\nfunc f(){\nm:=map[int]int{1:};\nvar x p.;\ny:=;\n}" = [3;4;5]);
   assert (lines "package p\nfunc () A() {}\nfunc (a *T) B() {}\nfunc (x T) C(){ x:=; }" = [2;3;4]);
   assert (lines "package p\nfunc f(){\nL: x := ;\nbreak 2;\nM: goto L;\n}" = [3;4;5]);
   assert (lines "package p\nfunc f(){\nswitch {case 1: L: case 2: x:=;}\ny:=;\n}" = [3;3;4]);
@@ -257,6 +313,8 @@ let () =
   let expression text = "package p\nvar x = " ^ text in
   let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
   expect_error ("package p\nfunc f(){" ^ repeat 5000 "L:" ^ "}");
+  expect_error ("package p\nvar m " ^ repeat 5000 "map[int]" ^ "int");
+  expect_error (expression ("1." ^ String.make 9999 '1'));
   ignore (parse (expression (String.make 10_000 '0')));
   List.iter (fun text -> expect_error (expression text))
     [ String.make 10_001 '0'; repeat 5000 "!" ^ "true";

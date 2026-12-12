@@ -73,7 +73,7 @@ let register_method (c,fn,sg) =
   | Some (_,recv) ->
       let name = fn.name in
       match Expression.declared_type c recv with
-      | I.Defined (id,_,base) ->
+      | I.Defined (id,_,base) when id>0 ->
           if name.it<>"_" then (
             (match base with
              | I.Struct fields when List.mem_assoc name.it fields ->
@@ -95,7 +95,7 @@ let compile_function c fn sg =
   let named = List.filter_map Fun.id (List.map2 (fun ((name,_) as p) ty ->
     Option.map (fun id -> id,bind p ty) name) fn.results sg.outputs) in
   c.locals := List.map snd named;
-  let setup = List.map (fun (_,v) -> Statement.set v (Term.zero v.I.ty)) named in
+  let setup = List.map (fun ((id:Ast.ident),v) -> Statement.set v (Foreign.zero c id.at v.I.ty)) named in
   let body = Statement.statements {c with named} fn.body in
   check_used (current c);
   if sg.outputs <> [] && not (Statement.terminates c fn.body) then
@@ -108,17 +108,19 @@ let compile ~executable files =
   if executable && top.it <> "main" then error top.at "executable requires package main";
   let package = new_scope () in
   let methods = Hashtbl.create 16 in
+  let bridges = ref [] and blank_imports = ref false in
   let serial = ref 0 and init_locals = ref [] in
   let constants = ref [] and variables = ref [] and functions = ref [] in
   let scopes = List.map (fun file ->
     if file.package.it <> top.it then error file.package.at "mixed packages in input";
     let imports = new_scope () in
-    List.iter (fun (alias,path) ->
-      if path.it <> "fmt" then error path.at "unsupported import %S" path.it;
-      let id = Option.value alias ~default:path in
+    List.iter (fun (alias,(path:Ast.ident)) ->
+      let name = Catalog.package path.at path.it in
+      let id = Option.value alias ~default:{path with it=name} in
       if id.it="init" then error id.at "cannot import package as init";
-      define ~check_use:true imports id (lazy Import)) file.imports;
-    let c = {serial; methods; scopes=[imports;package]; locals=init_locals; deps=ref [];
+      if id.it="_" && path.it<>"fmt" then blank_imports := true;
+      define ~check_use:true imports id (lazy (Import path.it))) file.imports;
+    let c = {serial; methods; bridges; scopes=[imports;package]; locals=init_locals; deps=ref [];
              iota=None; results=[]; named=[]; controls=[];
              labels=Hashtbl.create 0; breaks=Hashtbl.create 0;
              panics=Hashtbl.create 8} in
@@ -163,6 +165,9 @@ let compile ~executable files =
   let setup = order initializers deps in
   let globals = List.concat_map (fun a -> a.vars) initializers in
   let funcs = if top.it <> "main" then funcs else
-    let body = setup @ List.rev !inits @ [I.Invoke("$main",[],[])] in
+    let imports = if not !blank_imports && !bridges=[] then [] else (
+      bridges := {I.name="$stdinit"; params=[];results=[];locals=[];body=[I.Bridge "P:"]} :: !bridges;
+      [I.Invoke("$stdinit",[],[])]) in
+    let body = imports @ setup @ List.rev !inits @ [I.Invoke("$main",[],[])] in
     { I.name="main"; params=[]; results=[]; locals=List.rev !init_locals; body } :: funcs in
-  {I.globals; funcs}
+  {I.globals; funcs=List.rev_append !bridges funcs}

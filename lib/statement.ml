@@ -66,7 +66,7 @@ let assign c at left short values =
   let vars = List.map2 lhs left ts in
   if short && !added=[] then error at "no new variables on left of :=";
   let types = List.map2 (fun v ty -> match v with Some (_,t) -> t | None -> ty) vars ts in
-  fresh_arrays (List.rev !added) @ [I.Assign(List.map (Option.map fst) vars,coerce at types values)]
+  fresh_arrays (List.rev !added) @ [I.Assign(List.map (Option.map fst) vars,coerce c at types values)]
 
 let update c e op rhs =
   let operand x index ty =
@@ -156,7 +156,16 @@ and statement ?label c s =
       List.iter (fun a -> ignore (Lazy.force (alias c (current c) a))) aliases; []
   | Expr e -> [invoke c e]
   | Inc (e,op) -> [update c e (if op="++" then "+" else "-") (Term.num Z.one)]
-  | Assign (left,("="|":=" as op),right) -> assign c at left (op=":=") (group c right)
+  | Assign ([{it=Index (base,index);_} as lhs],"=",[rhs]) ->
+      let x = expression c base in
+      (match Catalog.collection x.kind with
+       | None -> assign c at [lhs] false (group c [rhs])
+       | Some collection ->
+           let _,idx,elem = Foreign.index index.at collection (expression c index) in
+           let value = Foreign.argument rhs.at elem (expression c rhs) in
+           [Foreign.effect c at "W:" [T.default at x;idx;value]])
+  | Assign (left,("="|":=" as op),right) ->
+      assign c at left (op=":=") (group ~count:(List.length left) c right)
   | Assign ([lhs],op,[rhs]) ->
       [update c lhs (String.sub op 0 (String.length op - 1)) (expression c rhs)]
   | Assign _ -> error at "invalid compound assignment"
@@ -168,7 +177,7 @@ and statement ?label c s =
           | _ -> error at "result parameter %s is shadowed" id.it);
         load v in
       [I.Return (I.Values (List.map read c.named))]
-  | Return es -> [I.Return (coerce at c.results (group c es))]
+  | Return es -> [I.Return (coerce c at c.results (group c es))]
   | If (init,cond,yes,no) -> scoped c (fun c ->
       let setup = optional c init in
       let test = condition c cond in
@@ -192,7 +201,10 @@ and range c at left op e body =
   let string = I.underlying limit.kind = I.String in
   let array = match I.underlying limit.kind with I.Array (_,t) -> Some t | _ -> None in
   let slice = T.slice_type limit.kind in
-  let indexed = string || slice || array<>None in
+  let external_elem = match Catalog.collection limit.kind with
+    | Some (Catalog.Slice elem) -> Some (Catalog.resolve at elem)
+    | _ -> None in
+  let indexed = string || slice || array<>None || external_elem<>None in
   if not (indexed || I.integer limit.kind) then error at "cannot range over %s" (T.name limit.kind);
   let ty = match left,op with
     | [dst],"=" when limit.untyped && not indexed ->
@@ -209,6 +221,7 @@ and range c at left op e body =
   let last = match I.underlying ty with
     | I.Array(n,_) -> T.plain I.Int (I.Number (Z.of_int n))
     | I.String | I.SliceTy _ -> {I.ty=I.Int; op=I.Len x}
+    | I.Handle _ -> T.default at (Foreign.single c at "L:" [x] I.Int)
     | _ -> x in
   let test = {I.ty=I.Bool; op=I.Binary("<",i,last)} in
   let step = if string then {I.ty=I.Int; op=I.DecodeWidth(x,i)}
@@ -222,6 +235,8 @@ and range c at left op e body =
         [i; if omit then T.zero ty else {I.ty; op=I.Index(x,i)}]
     | [_;_] when string -> [i; {I.ty=I.Int32; op=I.Decode(x,i)}]
     | [_;_] when slice -> [i; {I.ty=T.element_type at ty; op=I.Index(x,i)}]
+    | [_;_] when external_elem<>None ->
+        [i; T.default at (Foreign.single c at "I:" [x;i] (Option.get external_elem))]
     | _ -> error at "too many range variables" in
   let prefix = if left=[] then [] else
     assign c at left (op=":=") (Singles (List.map T.runtime values)) in

@@ -1,4 +1,5 @@
 _build/
+_stdlib/
 .tools/
 gocaml
 gocaml.tmp

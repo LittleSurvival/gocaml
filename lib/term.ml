@@ -3,17 +3,20 @@
 open Ir
 open Diagnostic
 
-type form = Known of value | Runtime of expr | Deferred of (typ -> expr) * typ Lazy.t
+type form = Known of value | Rational of Q.t | Runtime of expr | Deferred of (typ -> expr) * typ Lazy.t
 type t = { kind : typ; untyped : bool; form : form }
 
 let types = [
   "int",Int; "uint",Uint; "uintptr",Uintptr; "int8",Int8; "uint8",Uint8;
   "int16",Int16; "uint16",Uint16; "int32",Int32; "uint32",Uint32;
   "int64",Int64; "uint64",Uint64; "bool",Bool; "string",String;
-  "rune",Int32; "byte",Uint8
+  "rune",Int32; "byte",Uint8; "float32",Float32; "float64",Float64;
+  "error",Handle "error"; "any",Handle "any";
+  "complex64",Handle "complex64"; "complex128",Handle "complex128"
 ]
 let rec name = function
   | Defined (_,id,_) -> id
+  | Handle n -> n
   | UntypedNil -> "untyped nil"
   | SliceTy t -> "[]" ^ name t
   | Struct _ -> "struct"
@@ -21,7 +24,8 @@ let rec name = function
   | ty -> fst (List.find (fun (_,t) -> t = ty) types)
 let plain ty v = { ty; op = Const v }
 let zero ty = match underlying ty with
-  | SliceTy _ -> {ty; op=Nil}
+  | SliceTy _ | Handle _ -> {ty; op=Nil}
+  | Float32 | Float64 -> plain ty (Float 0.)
   | String -> plain ty (Bytes "")
   | Bool -> plain ty (Boolean false)
   | Array _ | Struct _ -> {ty; op=Literal []}
@@ -29,7 +33,41 @@ let zero ty = match underlying ty with
 let runtime (e:expr) = { kind=e.ty; untyped=false; form=Runtime e }
 let raw kind v = { kind; untyped=true; form=Known v }
 let num n = raw Int (Number n)
-let is_constant x = match x.form with Known _ -> true | _ -> false
+let is_constant x = match x.form with Known _ | Rational _ -> true | _ -> false
+let floating ty = match underlying ty with Float32 | Float64 -> true | _ -> false
+let numeric ty = floating ty || integer ty
+let nilable ty = match underlying ty with
+  | Handle n -> Catalog.nilable n
+  | SliceTy _ -> true
+  | _ -> false
+let float_value at ty q =
+  let x = Q.to_float q in
+  let x = if underlying ty=Float32 then Int32.float_of_bits (Int32.bits_of_float x) else x in
+  if not (Float.is_finite x) then error at "constant overflows %s" (name ty);
+  x
+let rational at kind untyped q =
+  if not (Q.is_real q) || Z.numbits (Q.num q)>16384 || Z.numbits (Q.den q)>16384 then
+    error at "floating constant exceeds implementation limit";
+  let q = if untyped then q else Q.of_float (float_value at kind q) in
+  {kind;untyped;form=Rational q}
+let float_literal at literal =
+  let s = String.lowercase_ascii (String.concat "" (String.split_on_char '_' literal)) in
+  let hex = String.starts_with ~prefix:"0x" s in
+  let mantissa,exp = match String.split_on_char (if hex then 'p' else 'e') s with
+    | [m] -> m,0
+    | [m;e] ->
+        (match int_of_string_opt e with
+         | Some n when n >= -5000 && n<=5000 -> m,n
+         | _ -> error at "floating exponent exceeds implementation limit")
+    | _ -> error at "malformed floating literal" in
+  let digits,exp = match String.split_on_char '.' mantissa with
+    | [a;b] -> a^b,exp-(if hex then 4 else 1)*String.length b
+    | _ -> mantissa,exp in
+  if String.length digits > 5000 then error at "floating mantissa exceeds implementation limit";
+  let base = Z.of_int (if hex then 2 else 10) in
+  let n = try Z.of_string digits with Invalid_argument _ -> error at "invalid floating literal" in
+  let scale = Z.pow base (abs exp) in
+  rational at Float64 true (if exp<0 then Q.make n scale else Q.of_bigint (Z.mul n scale))
 let in_range ty n =
   let bits = width ty - if signed ty then 1 else 0 in
   let limit = Z.shift_left Z.one bits in
@@ -57,8 +95,9 @@ let assignable a b =
            | _ -> false)
 
 let compatible ty t =
-  assignable ty t.kind || (t.kind=UntypedNil && slice_type ty) ||
-  (t.untyped && (underlying ty=underlying t.kind || integer ty && integer t.kind))
+  assignable ty t.kind || (t.kind=UntypedNil && nilable ty) ||
+  (t.untyped && (underlying ty=underlying t.kind ||
+     (numeric ty && numeric t.kind && (integer ty && integer t.kind || is_constant t))))
 
 let assign at ty t =
   if ty=UntypedNil then error at "use of untyped nil without a type";
@@ -68,6 +107,11 @@ let assign at ty t =
   | Runtime e when e.ty=UntypedNil -> zero ty
   | Runtime e -> if e.ty=ty then e else {ty; op=Convert e}
   | Deferred (f,_) -> f ty
+  | Rational q when integer ty ->
+      if not (Z.equal (Q.den q) Z.one) then error at "fractional constant used as integer";
+      let v=Number (Q.num q) in check at ty false v; plain ty v
+  | Rational q -> plain ty (Float (float_value at ty q))
+  | Known (Number n) when floating ty -> plain ty (Float (float_value at ty (Q.of_bigint n)))
   | Known v -> check at ty false v; plain ty v
 let default at t = assign at t.kind t
 let text_conversion src dest =
@@ -78,10 +122,20 @@ let text_conversion src dest =
   | _ -> false
 
 let convert at ty t =
-  if t.kind=UntypedNil && slice_type ty then runtime (zero ty)
+  if t.kind=UntypedNil && nilable ty then runtime (zero ty)
   else if text_conversion t.kind ty then runtime {ty; op=Convert (default at t)}
+  else if numeric ty && numeric t.kind && (floating ty || floating t.kind) then
+    (match t.form with
+     | Rational q when floating ty -> rational at ty false q
+     | Rational q ->
+         if not (Z.equal (Q.den q) Z.one) then error at "fractional constant used as integer";
+         constant at ty false (Number (Q.num q))
+     | Known (Number n) -> rational at ty false (Q.of_bigint n)
+     | Deferred _ when floating ty -> error at "shifted operand must be integer"
+     | _ -> runtime {ty; op=Convert (default at t)})
   else if underlying ty = underlying t.kind || (integer ty && integer t.kind) then
     match t.form with
+    | Rational _ -> assert false
     | Known v -> constant at ty false v
     | Deferred _ -> runtime (assign at ty t)
     | Runtime e -> runtime {ty; op=Convert e}
@@ -113,9 +167,11 @@ let delayed ?count kind untyped f =
 
 let unary at op x =
   if (op = "!" && underlying x.kind <> Bool) ||
-     (op <> "!" && not (integer x.kind && List.mem op ["+";"-";"^"])) then
+     (op <> "!" && not (integer x.kind && List.mem op ["+";"-";"^"] ||
+                         floating x.kind && List.mem op ["+";"-"])) then
     error at "operator %s not defined for %s" op (name x.kind);
   match x.form with
+  | Rational q -> rational at x.kind x.untyped (if op="-" then Q.neg q else q)
   | Known (Number n) ->
       let value = match op with
         | "+" -> n | "-" -> Z.neg n
@@ -167,8 +223,36 @@ let eval op x y =
   | Boolean a, Boolean b -> Boolean (if op="&&" then a && b else a || b)
   | _ -> assert false
 
+let float_binary at op a b =
+  let untyped = a.untyped && b.untyped in
+  let kind = if untyped then Float64 else if a.untyped then b.kind else a.kind in
+  if not (numeric kind && compatible kind a && compatible kind b) then
+    error at "incompatible numeric operands";
+  if not (comparison op || List.mem op ["+";"-";"*";"/";"min";"max"]) then
+    error at "invalid floating-point operation %s" op;
+  let value x =
+    let q = match x.form with Rational q -> q | Known (Number n) -> Q.of_bigint n | _ -> assert false in
+    if untyped then q else if floating kind then Q.of_float (float_value at kind q)
+    else (ignore (assign at kind x); q) in
+  if op="/" && is_constant b && Q.equal (value b) Q.zero then error at "division by zero";
+  if is_constant a && is_constant b then (
+    let x = value a and y = value b in
+    if comparison op then
+      let c = Q.compare x y in
+      raw Bool (Boolean (match op with "==" -> c=0 | "!=" -> c<>0 | "<" -> c<0
+                        | "<=" -> c<=0 | ">" -> c>0 | _ -> c>=0))
+    else if integer kind then constant at kind false (eval op (Number (Q.num x)) (Number (Q.num y)))
+    else rational at kind untyped (match op with
+      | "+" -> Q.add x y | "-" -> Q.sub x y | "*" -> Q.mul x y | "/" -> Q.div x y
+      | "min" -> Q.min x y | _ -> Q.max x y))
+  else
+    let x = assign at kind a and y = assign at kind b in
+    if comparison op then delayed Bool true (fun ty -> {ty;op=Binary(op,x,y)})
+    else runtime {ty=kind;op=Binary(op,x,y)}
+
 let binary at op a b =
   if op = "<<" || op = ">>" then shift at op a b else (
+    if floating a.kind || floating b.kind then float_binary at op a b else
     let untyped = a.untyped && b.untyped in
     let kind =
       if assignable a.kind b.kind then a.kind
@@ -178,7 +262,7 @@ let binary at op a b =
       else error at "mismatched types %s and %s" (name a.kind) (name b.kind) in
     let valid = match underlying kind with
       | UntypedNil -> false
-      | SliceTy _ -> (op="==" || op="!=") && (a.kind=UntypedNil || b.kind=UntypedNil)
+      | SliceTy _ | Handle _ -> (op="==" || op="!=") && (a.kind=UntypedNil || b.kind=UntypedNil)
       | Array _ | Struct _ -> op="==" || op="!="
       | Bool -> List.mem op ["&&";"||";"==";"!="]
       | String -> comparison op || List.mem op ["+";"min";"max"]
@@ -211,7 +295,7 @@ let binary at op a b =
    non-constant calls. In that case even a panicking index is not evaluated. *)
 let rec contains_call x =
   match x.op with
-  | Const _ | Load _ | Nil -> false
+  | Const _ | Load _ | Nil | Callback _ -> false
   | Make _ | Cap _ | Append _ | AppendSlice _ | Copy _ -> true
   | View (s,lo,hi,m) -> contains_call s ||
       List.exists (Option.fold ~none:false ~some:contains_call) [lo;hi;m]

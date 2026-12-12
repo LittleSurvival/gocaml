@@ -48,7 +48,15 @@ let target () =
   | None,Object -> "a.o"
   | _ -> "a.out"
 
-let emit program =
+let emit (program:Ir.program) =
+  let handle (v:Ir.var) = match v.ty with Ir.Handle _ -> true | _ -> false in
+  let needs_std = List.exists handle program.globals || List.exists (fun f ->
+    List.exists handle (f.Ir.params @ f.locals) ||
+    match f.body with [Ir.Bridge _] -> true | _ -> false) program.funcs in
+  let libraries = if needs_std && !mode=Executable then (
+    let archive = Catalog.archive () in
+    if not (Sys.file_exists archive) then failwith "standard library missing (run make stdlib)";
+    [archive;"-pthread";"-lm";"-ldl"]) else [] in
   let out = target () in
   let stream = out="-" && (!mode=Llvm || !mode=Assembly) in
   if out="-" && not stream then failwith "-o - requires --emit-llvm or -S";
@@ -83,7 +91,7 @@ let emit program =
                codegen ir "obj" obj;
                temporary ".o" (fun runtime ->
                  write runtime Runtime_data.object_code;
-                 run "clang" [obj;runtime;"-o";output]))));
+                 run "clang" ([obj;runtime] @ libraries @ ["-o";output])))));
       if stream then print_string (read output) else Unix.rename output out))
 
 let compile () =
