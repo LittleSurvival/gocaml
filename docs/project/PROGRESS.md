@@ -2,11 +2,11 @@
 
 ## 全域安裝，2026-12-12
 
-本機 main 新增[個人與系統安裝](INSTALL.md)。在乾淨的 Ubuntu 24.04 容器執行 `make test`、`make test-install` 和 `make test-stdlib` 均通過，核心差分 343/343。一般帳號從乾淨原始碼執行 `make -j2 install` 和 `make clean`，仍能在專案外、無 Go 的 PATH 編譯並執行文件範例。另由 root 執行 `make install-system`、一般帳號編譯 `examples/stdlib.go`，再移除。PowerShell 經 WSL 的暫存安裝也通過中文與空格路徑驗證。已把安裝測試加入 CI，尚未執行遠端工作流程。
+本機 main 新增[個人與系統安裝](../INSTALL.md)。在乾淨的 Ubuntu 24.04 容器執行 `make test`、`make test-install` 和 `make test-stdlib` 均通過，核心差分 343/343。一般帳號從乾淨原始碼執行 `make -j2 install` 和 `make clean`，仍能在專案外、無 Go 的 PATH 編譯並執行文件範例。另由 root 執行 `make install-system`、一般帳號編譯 `examples/stdlib.go`，再移除。PowerShell 經 WSL 的暫存安裝也通過中文與空格路徑驗證。已把安裝測試加入 CI，尚未執行遠端工作流程。
 
 ## 最新驗收，2026-12-12
 
-本機 main，程式碼 `b7b7e15`。已匯出乾淨來源，在兩個獨立 Ubuntu 24.04 容器目錄建置。空 Go PATH 的 `make core` 可產生並執行篩法，完整 `make test` 與 `make test-stdlib` 均通過。WSL 另跑了 SDK 差分、[核對表](stdlib/PACKAGES.md)、原版 Example 與上游專案。沒有 Git 遠端，未執行代管 CI。
+本機 main，程式碼 `b7b7e15`。已匯出乾淨來源，在兩個獨立 Ubuntu 24.04 容器目錄建置。空 Go PATH 的 `make core` 可產生並執行篩法，完整 `make test` 與 `make test-stdlib` 均通過。WSL 另跑了 SDK 差分、[核對表](../stdlib/PACKAGES.md)、原版 Example 與上游專案。沒有 Git 遠端，未執行代管 CI。
 
 | 驗收 | 結果 |
 | --- | --- |
@@ -19,7 +19,7 @@
 | 變異 | 按 CI 命令執行一般及 deep 各 512 次，88 份產物通過生成檢查，936 份定位拒絕。未執行變異產物 |
 | 其他上游專案 | `python3 tests/upstream.py --offline` 的兩份 go-euler 雙層通過。GoAWK 參考組通過，gocaml 兩層在 goawk.go:274:21 的型別斷言失敗，整體命令退出 1 |
 
-SDK 可用性、原始碼通過率與未驗證項目詳見 [標準庫支援](STDLIB.md)。下一步先補通用指標與介面，並用官方原始套件擴充回歸測試。尚未達完整 Go 相容性與發行驗收。
+SDK 可用性、原始碼通過率與未驗證項目詳見 [標準庫支援](../stdlib/README.md)。下一步先補通用指標與介面，並用官方原始套件擴充回歸測試。尚未達完整 Go 相容性與發行驗收。
 
 ## 前次驗收，2026-12-12
 
@@ -31,12 +31,12 @@ SDK 可用性、原始碼通過率與未驗證項目詳見 [標準庫支援](STD
 | `make test` 差分 | 216 個正例實際建置執行，127 個負例確認拒絕，兩個等級均符合預期。含官方 run 114 份與 build 6 份 |
 | 官方 compile | 83 份通過 --check，未計入原生執行數 |
 | 後端與執行期 | 46 份 × 6 種設定，276 次均符合 Go。含正式 -O2 的 IR、ASan、C 端 UBSan 與執行期函式宣告核對 |
-| 型別矩陣 | 28,899 項一致，另 1 項超大陣列、14 項非整數位移衝突。見 [已知限制](KNOWN_ISSUES.md) |
+| 型別矩陣 | 28,899 項一致，另 1 項超大陣列、14 項非整數位移衝突。見 [已知限制](../design/KNOWN_ISSUES.md) |
 | 額外隨機差分 | 120 份整數文法與 72 份切片模型均通過。使用 --filter fuzz/ --slice-fuzz 72 --fuzz 120 --seed 314159 --jobs 8 |
-| 變異測試 | 更新 tests/mutate.py 後依 [變異命令](TESTING.md) 各跑 512 次。共 100 份產物通過兩層 LLVM 驗證與 Go 建置，924 份定位拒絕。未執行變異產物 |
+| 變異測試 | 更新 tests/mutate.py 後依 [變異命令](../verification/TESTING.md) 各跑 512 次。共 100 份產物通過兩層 LLVM 驗證與 Go 建置，924 份定位拒絕。未執行變異產物 |
 | 上游實作 | go-euler 第 48 與 14 題皆通過獨立驗算。GoAWK v1.28.0 只有參考組通過，gocaml 兩個等級均在 goawk.go:233:16 起報錯 |
 
-上述是挑選後的案例，不能推算成 Go 規格覆蓋率。官方無建置條件的 1,351 份正例單檔另以 --check 探測，接受 193 份，其餘 1,158 份有診斷。509 份負例都拒絕，未核對所有 ERROR 規則。下一輪從 [指標與套件支援](TASKS.md) 繼續。量測命令與原始資料見 [效能紀錄](BENCHMARKS.md)。
+上述是挑選後的案例，不能推算成 Go 規格覆蓋率。官方無建置條件的 1,351 份正例單檔另以 --check 探測，接受 193 份，其餘 1,158 份有診斷。509 份負例都拒絕，未核對所有 ERROR 規則。下一輪從 [指標與套件支援](TASKS.md) 繼續。量測命令與原始資料見 [效能紀錄](../verification/BENCHMARKS.md)。
 
 ## 先前迭代
 
@@ -66,7 +66,7 @@ SDK 可用性、原始碼通過率與未驗證項目詳見 [標準庫支援](STD
 - 343 項差分與診斷案例通過，含 114 份上游 run、6 份上游 build 加做執行、18 份生成測試。另有 83 份上游 compile 通過靜態檢查，未計入原生執行。solitaire.go 依上游要求只連結。
 - 45 份後端程式 × 兩個等級 × 原始及 ASan IR，180 次比對相符。另檢查 C 執行期的 ASan、UBSan、ABI 宣告與動態 alloca。
 - 型別矩陣共 28,914 項，7,987 項一致接受、20,912 項一致拒絕、1 項超逾陣列長度上限、14 項非整數位移的 go/types 衝突。已列出的差異未計為一致。
-- WSL 額外執行 python3 tests/verify.py --filter fuzz/ --slice-fuzz 48 --fuzz 120 --seed 314159 --jobs 8，168/168 通過。依[驗證說明](TESTING.md)建置 AFL instrumentation 後以 --deep --trials 2048 --seed 20261212 變異 203 份種子，306 份經 LLVM 及 Go 建置核對，1,742 份定位拒絕。變異產物未執行。
+- WSL 額外執行 python3 tests/verify.py --filter fuzz/ --slice-fuzz 48 --fuzz 120 --seed 314159 --jobs 8，168/168 通過。依[驗證說明](../verification/TESTING.md)建置 AFL instrumentation 後以 --deep --trials 2048 --seed 20261212 變異 203 份種子，306 份經 LLVM 及 Go 建置核對，1,742 份定位拒絕。變異產物未執行。
 - python3 tests/survey.py 以 --check 探測 1,351 份無建置條件的 Go 官方單檔。run 接受 110/899，compile 接受 83/452，餘 1,158 份有定位診斷。--negative 探測 490 份一般與 19 份實作特定錯誤均拒絕，未逐條比對診斷。
 - python3 tests/upstream.py --offline 驗證兩份未修改的 go-euler，48.go 得 9110846700，14.go 得 837799。GoAWK 參考組九個套件有測試並通過、兩個無測試，CLI 得 102。gocaml 在兩層最佳化皆編譯失敗，整體指令退出 1。未執行遠端 CI。
 - 首次百萬項篩法量測發現 gocaml -O2 每次執行有 3,122,052 次 retain，3,122,054 次 release。接著驗證局部切片直接讀寫是否可省略成對的參照計數。

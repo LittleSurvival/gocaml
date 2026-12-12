@@ -2,7 +2,7 @@
 
 在 Linux amd64、Python 3.10+、Go 1.22.12、LLVM 18 與已建置的 gocaml 上從專案根目錄執行。使用支援 pidfd 的 Linux 核心。測試工具在獨立暫存目錄限制 CPU、記憶體、檔案與輸出大小，並以 process group 限時終止。它沒有隔離網路或檔案權限，僅供受信任案例使用。
 
-執行 `make test-stdlib` 驗證 [標準庫與原版套件來源](STDLIB.md)。[逐套件結果](stdlib/PACKAGES.md) 由相同編譯器與 SDK 的報告產生，[差分說明](stdlib/TESTING.md) 列出篩選、執行和重現方式。
+執行 `make test-stdlib` 驗證 [標準庫與原版套件來源](../stdlib/README.md)。[逐套件結果](../stdlib/PACKAGES.md) 由相同編譯器與 SDK 的報告產生，[差分說明](../stdlib/TESTING.md) 列出篩選、執行和重現方式。
 
 若系統版本較舊，可依[下載頁](https://go.dev/dl/#go1.22.12)在獨立目錄準備參考工具鏈。以下設定限目前的 shell。
 
@@ -16,7 +16,7 @@ go version
 
 ## 差分與上游案例
 
-`make test-install` 會在暫存目錄測試[安裝與移除](INSTALL.md)、搬移、重複更新、缺檔後重試及同名命令保護。它也會在不含 Go 的 PATH 從專案外編譯使用標準庫的程式，並檢查 `-O0` 與 `-O2` 的執行結果。
+`make test-install` 會在暫存目錄測試[安裝與移除](../INSTALL.md)、搬移、重複更新、缺檔後重試及同名命令保護。它也會在不含 Go 的 PATH 從專案外編譯使用標準庫的程式，並檢查 `-O0` 與 `-O2` 的執行結果。
 
 單獨執行 Python 測試前，請先確認 PATH 中的 Go 版本為 1.22.12。以下命令涵蓋核心回歸、標準庫、型別矩陣、上游專案和[效能量測](BENCHMARKS.md)。
 

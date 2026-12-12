@@ -54,7 +54,7 @@ def examples(suite):
             path = testdir / name
             if not path.is_file():
                 raise SystemExit(f"missing {path}, use the Go 1.22.12 test directory "
-                                 "(see GOCAML_GO_TESTDIR in docs/TESTING.md)")
+                                 "(see GOCAML_GO_TESTDIR in docs/verification/TESTING.md)")
             src = path.read_bytes()
             directive = b"// compile" if suite == "compile" else b"// build" if name in BUILD else b"// run"
             if src.splitlines()[0].rstrip() != directive:

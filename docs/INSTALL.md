@@ -10,7 +10,7 @@ sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \
     libuucp-ocaml-dev llvm clang gcc libc6-dev make curl ca-certificates
 ```
 
-建置 SDK 需要 Linux 版 [Go 1.22.12](TESTING.md)。Makefile 優先使用 `~/sdk/go1.22.12/bin/go`，也可以在目前 shell 的 `PATH` 準備這個版本。安裝後編譯 Go 程式需要 LLVM 18 的 `opt`、`llc`、`clang` 和系統連結器，無須保留 Go、OCaml 或專案目錄。
+建置 SDK 需要 Linux 版 [Go 1.22.12](verification/TESTING.md)。Makefile 優先使用 `~/sdk/go1.22.12/bin/go`，也可以在目前 shell 的 `PATH` 準備這個版本。安裝後編譯 Go 程式需要 LLVM 18 的 `opt`、`llc`、`clang` 和系統連結器，無須保留 Go、OCaml 或專案目錄。
 
 ## 選擇安裝範圍
 

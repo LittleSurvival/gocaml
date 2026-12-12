@@ -2,9 +2,9 @@
 
 ## 標準庫呼叫
 
-2026-12-12，編譯器 `0c0efc7`，WSL2 Ubuntu 24.04、i9-14900KF、Go 1.22.12、LLVM 18。將編譯器、SDK 與測試複製到 Linux 暫存目錄，執行 `python3 bench/run.py --repeats 3 --jobs 2 --json bench/results/stdlib-linux-amd64.json`。同時有容器驗證，這是工程基線。保留 [四個工作負載的完整數據](../bench/results/stdlib-linux-amd64.json)。
+2026-12-12，編譯器 `0c0efc7`，WSL2 Ubuntu 24.04、i9-14900KF、Go 1.22.12、LLVM 18。將編譯器、SDK 與測試複製到 Linux 暫存目錄，執行 `python3 bench/run.py --repeats 3 --jobs 2 --json bench/results/stdlib-linux-amd64.json`。同時有容器驗證，這是工程基線。保留 [四個工作負載的完整數據](../../bench/results/stdlib-linux-amd64.json)。
 
-[stdlib.go](../bench/programs/stdlib.go) 從 704 bytes 輸入開始，連續計算 1,000 次 SHA-256，將前一次的摘要作為下一次輸入，最後印出十六進位字串。另核對 1,001 次的結果。時間為三次中位數，執行含程序啟動，建置不含一次性 SDK 製作。
+[stdlib.go](../../bench/programs/stdlib.go) 從 704 bytes 輸入開始，連續計算 1,000 次 SHA-256，將前一次的摘要作為下一次輸入，最後印出十六進位字串。另核對 1,001 次的結果。時間為三次中位數，執行含程序啟動，建置不含一次性 SDK 製作。
 
 | 編譯器 | 建置 ms | 修改後 ms | 建置 KiB | 執行 ms | 執行 KiB | 檔案 bytes | 1 / 2 工作者每秒建置數 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -26,7 +26,7 @@ make
 python3 bench/run.py --repeats 5 --jobs 2 --json /tmp/gocaml-bench.json
 ```
 
-[原始樣本](../bench/results/linux-amd64-091643f.json) 與 [最佳化前的量測](../bench/results/linux-amd64-go1.22.12.json)。時間為五次的中位數，單位 ms。記憶體為 /usr/bin/time 報告的單次命令峰值 RSS 的中位數，單位 KiB，並非所有子程序常駐量加總。執行含程序啟動與量測開銷，短程式受系統負載影響大。修改 n 後做完整重建，目前沒有增量編譯。
+[原始樣本](../../bench/results/linux-amd64-091643f.json) 與 [最佳化前的量測](../../bench/results/linux-amd64-go1.22.12.json)。時間為五次的中位數，單位 ms。記憶體為 /usr/bin/time 報告的單次命令峰值 RSS 的中位數，單位 KiB，並非所有子程序常駐量加總。執行含程序啟動與量測開銷，短程式受系統負載影響大。修改 n 後做完整重建，目前沒有增量編譯。
 
 | 程式 | 編譯器 | 建置 ms | 修改後 ms | 建置 KiB | 執行 ms | 執行 KiB | 檔案 bytes | 1 / 2 工作者每秒建置數 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -44,7 +44,7 @@ python3 bench/run.py --repeats 5 --jobs 2 --json /tmp/gocaml-bench.json
 
 ## 切片索引
 
-先以連結器包裝函式計數，再使用未經插樁的正式執行檔交錯執行。每輪都檢查質數數量及結束狀態。這次計時不經 /usr/bin/time，與上表的時間分開解讀。參照計數簡化的前提、負例和不變量見 [技術決策](DECISIONS.md)。
+先以連結器包裝函式計數，再使用未經插樁的正式執行檔交錯執行。每輪都檢查質數數量及結束狀態。這次計時不經 /usr/bin/time，與上表的時間分開解讀。參照計數簡化的前提、負例和不變量見 [技術決策](../design/DECISIONS.md)。
 
 ```sh
 before=$(mktemp -d)
@@ -54,7 +54,7 @@ make
 python3 bench/ownership.py --compiler "$before/gocaml" ./gocaml --repeats 31
 ```
 
-[31 輪原始樣本](../bench/results/slice-ownership.json) 採相同 Go 原始碼及 LLVM -O2。取樣當時用 9018098 的執行檔為對照，其編譯器程式碼與 e8c4b2e 相同。
+[31 輪原始樣本](../../bench/results/slice-ownership.json) 採相同 Go 原始碼及 LLVM -O2。取樣當時用 9018098 的執行檔為對照，其編譯器程式碼與 e8c4b2e 相同。
 
 | 版本 | retain 次數 | release 次數 | 執行中位數 ms | 物件 bytes | 執行檔 bytes |
 |---|---:|---:|---:|---:|---:|

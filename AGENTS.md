@@ -1,22 +1,22 @@
-# gocaml 開發規範
+# gocaml Development Guidelines
 
-本專案以 OCaml 自主實作 Go 編譯器。完整 Go 規格、可靠的工具鏈與可重現的實際應用驗收是最終目標。每次迭代都要交付可驗證的進展，不能把子集當成完成。
+This project implements a Go compiler from scratch in OCaml. The end goal is the complete Go specification, a reliable toolchain, and reproducible acceptance on real applications. Every iteration must deliver verifiable progress; a subset never counts as done.
 
-## 工作流程
+## Workflow
 
-- 先讀 [規格](docs/SPEC.md)、[架構](docs/ARCHITECTURE.md)、[工作清單](docs/TASKS.md)、[開發紀錄](docs/PROGRESS.md)、[已知限制](docs/KNOWN_ISSUES.md) 與目前 Git 狀態。首次建置先研究正式語言規格、相容性、ABI、ISA、編譯器實作、論文及測試資源，記錄來源與決策後建立驗證工具，再擴充功能。
-- PowerShell 執行前設定主控台輸出及原生命令管線為 UTF-8，讀寫文字明訂編碼，注意原生工具可能輸出 UTF-16。計畫與說明只寫影響實作或驗收的重點。
-- 正確性優先，其次效能，最後便利性。禁止硬編碼測資、偽造輸出、包裝或回退到其他 Go 編譯器、略過錯誤、降低測試標準、用未實作分支冒充功能。未支援語法或語意須回報含位置的診斷並以失敗退出。
-- 所有設計須可回溯至規格、實驗或可靠文獻。第三方基礎設施須明列用途與理由。只有確實不適用的功能才可標記 N/A 並說明原因。
-- 由主代理維護契約及任務鎖，依風險與依賴安排前端、中端、最佳化、後端、執行期、工具鏈、驗證、效能與獨立審查。平行代理只寫各自獨佔的路徑，使用隔離的建置目錄。契約變更須先協調，主代理負責整合、重新驗證及重派失敗工作。不得以代理自述作為通過證據。
-- 每輪依序補測試、實作、模組與整合驗證、差分、效能檢查、獨立審查、修復、更新紀錄、提交本地 Git 並繼續下一工作單元。保留使用者的變更，禁止未授權的破壞性 Git 操作與遠端發布。
+- Start by reading the [specification](docs/design/SPEC.md), [architecture](docs/design/ARCHITECTURE.md), [task list](docs/project/TASKS.md), [development log](docs/project/PROGRESS.md), [known issues](docs/design/KNOWN_ISSUES.md), and the current Git status. Before the first build, study the official language specification, compatibility rules, ABI, ISA, compiler implementations, papers, and test resources; record sources and decisions, build the verification tooling, and only then extend features.
+- In PowerShell, set the console output and native command pipeline to UTF-8 before running commands, specify encodings explicitly when reading or writing text, and watch for native tools that emit UTF-16. Plans and notes should cover only what affects implementation or acceptance.
+- Correctness first, then performance, then convenience. Never hard-code test data, fake output, wrap or fall back to another Go compiler, swallow errors, lower test standards, or pass off unimplemented branches as features. Unsupported syntax or semantics must produce a diagnostic with a source position and exit with failure.
+- Every design must be traceable to the specification, experiments, or reliable literature. Third-party infrastructure must state its purpose and rationale. Mark a feature N/A only when it genuinely does not apply, and explain why.
+- The lead agent owns the contracts and task locks, and schedules front end, middle end, optimization, back end, runtime, toolchain, verification, performance, and independent review by risk and dependency. Parallel agents write only to the paths they exclusively own and use isolated build directories. Contract changes must be coordinated first; the lead agent integrates, re-verifies, and reassigns failed work. An agent's own report never counts as evidence of passing.
+- Each round proceeds in order: add tests, implement, verify modules and integration, run differential tests, check performance, get an independent review, fix, update the records, commit to local Git, and move on to the next unit of work. Preserve the user's changes; no unauthorized destructive Git operations or remote publishing.
 
-## 驗收
+## Acceptance
 
-- 標準庫範圍以 Go 1.22.12、linux/amd64、CGO_ENABLED=0 的 `go list std` 為基準。只允許在 SDK 建置階段編譯固定的標準庫與轉接程式。禁止把使用者檔案、衍生 Go 程式碼或使用者編譯選項交給官方 Go 編譯器。以沒有 Go 的 PATH 重驗 gocaml。
-- 匯入與連結、實際 API 差分、標準庫原始碼編譯及上游測試分開記錄。新增匯入或產生簽章不代表完整實作。擴充 ABI 時同步驗證型別身分、共享儲存、生命週期和錯誤行為。
+- The standard library scope is `go list std` for Go 1.22.12, linux/amd64, `CGO_ENABLED=0`. Only the pinned standard library and bridge code may be compiled, and only while building the SDK. Never pass user files, derived Go code, or user compiler options to the official Go compiler. Re-verify gocaml with a PATH that contains no Go.
+- Record import and linking, real API differential tests, standard library source compilation, and upstream tests separately. Adding an import or generating a signature does not mean the feature is complete. When extending the ABI, verify type identity, shared storage, lifetimes, and error behavior at the same time.
 
-- 在受控執行環境比較 Go 參考實作與本編譯器的輸出、退出狀態及最佳化層級。排除未指定或平台相關差異，依正式規格判定。失敗需縮減、留存並補獨立回歸測試。整合語法生成、變異、覆蓋導引、性質與變形測試、公開 Go 套件和真實專案的原始測試，禁止篡改預期結果。
-- 每個最佳化先量測瓶頸，記錄假設、前後條件及 IR 不變量，以正反例、差分與適用的形式工具驗證，再比較時間與大小。分開量測編譯與執行，記錄環境、命令、吞吐、峰值記憶體、增量與並行能力。
-- 開發文件集中在 `docs/`，依[文件索引](docs/README.md)維護規格、架構、技術決策、里程碑、工作清單、開發紀錄、已知限制、標準庫、驗證與效能資料。結束或切換上下文前留下分支、驗證命令、通過與失敗範圍、可重現案例及下一步。
-- 持續推進到驗收達標或遇到有證據的資源、權限或規格阻礙。只有完整語言覆蓋、乾淨建置、必要 CI、ABI、最佳化、效能、真實專案建置與執行驗收通過，無已知重大誤編譯與記憶體安全問題，並如實揭露限制時才能宣告完成。
+- In a controlled environment, compare the Go reference implementation and this compiler on output, exit status, and optimization level. Exclude unspecified or platform-dependent differences and judge by the official specification. Reduce, keep, and add a standalone regression test for every failure. Combine grammar-based generation, mutation, coverage-guided, property-based, and metamorphic testing with the original tests of public Go packages and real projects; never tamper with expected results.
+- Before each optimization, measure the bottleneck and record the hypothesis, pre- and postconditions, and IR invariants. Verify it with positive and negative cases, differential tests, and formal tools where applicable, then compare time and size. Measure compilation and execution separately, recording environment, commands, throughput, peak memory, and incremental and parallel capability.
+- Developer documentation lives in `docs/`. Following the [documentation index](docs/README.md), maintain the specification, architecture, design decisions, milestones, task list, development log, known issues, standard library, verification, and performance data. Before ending or switching context, leave the branch, verification commands, what passes and fails, reproducible cases, and next steps.
+- Keep going until acceptance is met or an evidenced resource, permission, or specification blocker is hit. Completion may be declared only when full language coverage, a clean build, required CI, ABI, optimization, performance, and real-project build and run acceptance all pass, there are no known major miscompilations or memory-safety issues, and limitations are disclosed truthfully.
