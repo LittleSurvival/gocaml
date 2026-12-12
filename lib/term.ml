@@ -14,10 +14,13 @@ let types = [
 ]
 let rec name = function
   | Defined (_,id,_) -> id
+  | UntypedNil -> "untyped nil"
+  | SliceTy t -> "[]" ^ name t
   | Array (n,t) -> Printf.sprintf "[%d]%s" n (name t)
   | ty -> fst (List.find (fun (_,t) -> t = ty) types)
 let plain ty v = { ty; op = Const v }
 let zero ty = match underlying ty with
+  | SliceTy _ -> {ty; op=Nil}
   | String -> plain ty (Bytes "")
   | Bool -> plain ty (Boolean false)
   | Array _ -> {ty; op=Literal []}
@@ -41,24 +44,40 @@ let constant at kind untyped v =
 
 (* All supported scalar types, including the predeclared ones, are named.
    An array can have an unnamed type even if its element type is named. *)
+let slice_type ty = match underlying ty with SliceTy _ -> true | _ -> false
+let element_type at ty = match underlying ty with
+  | SliceTy t -> t
+  | _ -> error at "expected slice, got %s" (name ty)
+
 let assignable a b =
   a=b || (underlying a=underlying b &&
-           match a,b with Array _,_ | _,Array _ -> true | _ -> false)
+           match a,b with (Array _|SliceTy _),_ | _,(Array _|SliceTy _) -> true | _ -> false)
 
 let compatible ty t =
-  assignable ty t.kind ||
+  assignable ty t.kind || (t.kind=UntypedNil && slice_type ty) ||
   (t.untyped && (underlying ty=underlying t.kind || integer ty && integer t.kind))
 
 let assign at ty t =
+  if ty=UntypedNil then error at "use of untyped nil without a type";
   if not (compatible ty t) then
     error at "cannot use %s as %s" (name t.kind) (name ty);
   match t.form with
+  | Runtime e when e.ty=UntypedNil -> zero ty
   | Runtime e -> if e.ty=ty then e else {ty; op=Convert e}
   | Deferred f -> f ty
   | Known v -> check at ty false v; plain ty v
 let default at t = assign at t.kind t
+let text_conversion src dest =
+  match underlying src,underlying dest with
+  | String, SliceTy t | SliceTy t, String ->
+      let elt = underlying t in
+      elt=Uint8 || elt=Int32
+  | _ -> false
+
 let convert at ty t =
-  if underlying ty = underlying t.kind || (integer ty && integer t.kind) then
+  if t.kind=UntypedNil && slice_type ty then runtime (zero ty)
+  else if text_conversion t.kind ty then runtime {ty; op=Convert (default at t)}
+  else if underlying ty = underlying t.kind || (integer ty && integer t.kind) then
     match t.form with
     | Known v -> constant at ty false v
     | Deferred _ -> runtime (assign at ty t)
@@ -143,6 +162,8 @@ let binary at op a b =
       else if compatible b.kind a then b.kind
       else error at "mismatched types %s and %s" (name a.kind) (name b.kind) in
     let valid = match underlying kind with
+      | UntypedNil -> false
+      | SliceTy _ -> (op="==" || op="!=") && (a.kind=UntypedNil || b.kind=UntypedNil)
       | Array _ -> op="==" || op="!="
       | Bool -> List.mem op ["&&";"||";"==";"!="]
       | String -> comparison op || List.mem op ["+";"min";"max"]
@@ -169,7 +190,10 @@ let binary at op a b =
    non-constant calls. In that case even a panicking index is not evaluated. *)
 let rec contains_call x =
   match x.op with
-  | Const _ | Load _ -> false
+  | Const _ | Load _ | Nil -> false
+  | Make _ | Cap _ | Append _ | AppendSlice _ | Copy _ -> true
+  | View (s,lo,hi,m) -> contains_call s ||
+      List.exists (Option.fold ~none:false ~some:contains_call) [lo;hi;m]
   | Binary (("min"|"max"),_,_) | Unary (("min"|"max"),_) -> true
   | Literal elements -> List.exists (fun (_,e) -> contains_call e) elements
   | Unary (_,a) | Convert a -> contains_call a
@@ -184,12 +208,12 @@ let length at s =
   match underlying s.kind,s.form with
   | String, Known (Bytes x) -> size (String.length x)
   | Array (n,_),Runtime e when not (contains_call e) -> size n
-  | (Array _|String),_ -> runtime {ty=Int; op=Len (default at s)}
+  | (Array _|String|SliceTy _),_ -> runtime {ty=Int; op=Len (default at s)}
   | _ -> error at "len unsupported for %s" (name s.kind)
 
 let index at s i =
   let ty = match underlying s.kind with
-    | String -> Uint8 | Array (_,t) -> t
+    | String -> Uint8 | Array (_,t) | SliceTy t -> t
     | _ -> error at "invalid index operation" in
   if not (integer i.kind) then error at "index must be an integer";
   let idx = if i.untyped && is_constant i then assign at Int i else default at i in
@@ -203,23 +227,33 @@ let index at s i =
    | _ -> ());
   runtime {ty; op=Index(default at s,idx)}
 
-let slice at s lo hi =
-  if underlying s.kind <> String then error at "only string slicing is supported";
-  let bound t =
-    if not (integer t.kind) then error at "slice index must be an integer";
-    let i = if t.untyped && is_constant t then assign at Int t else default at t in
-    (match i.op with
-     | Const (Number n) ->
-         if Z.sign n < 0 || not (in_range Int n) then error at "invalid slice bound";
-         (match s.form with
-          | Known (Bytes b) when Z.gt n (Z.of_int (String.length b)) ->
-              error at "slice bound exceeds string length"
-          | _ -> ())
-     | _ -> ());
-    i in
-  let lo = Option.map bound lo and hi = Option.map bound hi in
-  (match lo,hi with
-   | Some {op=Const (Number a);_},Some {op=Const (Number b);_} when Z.gt a b ->
-       error at "invalid slice bounds"
+let bound at t =
+  if not (integer t.kind) then error at "slice bound must be an integer";
+  let i = if t.untyped && is_constant t then assign at Int t else default at t in
+  (match i.op with
+   | Const (Number n) when Z.sign n < 0 || not (in_range Int n) -> error at "invalid slice bound"
    | _ -> ());
-  runtime {ty=s.kind; op=Slice(default at s,lo,hi)}
+  i
+
+let ordered at a b =
+  match a,b with
+  | Some {op=Const (Number a);_}, Some {op=Const (Number b);_} when Z.gt a b ->
+      error at "invalid slice bounds"
+  | _ -> ()
+
+let slice at s lo hi limit =
+  let lo = Option.map (bound at) lo and hi = Option.map (bound at) hi
+  and limit = Option.map (bound at) limit in
+  ordered at lo hi; ordered at hi limit; ordered at lo limit;
+  let source = default at s in
+  match underlying s.kind with
+  | String ->
+      if limit<>None then error at "cannot use three-index slice of string";
+      (match s.form with
+       | Known (Bytes b) ->
+           let last = Some (plain Int (Number (Z.of_int (String.length b)))) in
+           ordered at lo last; ordered at hi last
+       | _ -> ());
+      runtime {ty=s.kind; op=Slice(source,lo,hi)}
+  | SliceTy _ -> runtime {ty=s.kind; op=View(source,lo,hi,limit)}
+  | _ -> error at "unsupported slice of %s" (name s.kind)

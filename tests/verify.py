@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from generate_slices import programs as slice_programs
 from runner import ROOT, build, run
 
 HERE = ROOT / "tests"
@@ -27,6 +28,7 @@ class Case:
     invalid: bool = False
     merged: bytes | None = None
     importcfg: bytes | None = None
+    model: bytes | None = None
 
 
 class Failure(Exception):
@@ -147,6 +149,8 @@ def check(case, compiler, work):
         expected = execute(oracle)
         if expected.rc:
             raise Failure("reference", f"Go program failed {expected.summary()}")
+        if case.model is not None and (expected.out != case.model or expected.err):
+            raise Failure("reference", f"slice model disagrees with Go {expected.summary()}")
         if case.name.startswith("fuzz/") and not expected.err.endswith(b" true\n"):
             raise Failure("reference", f"metamorphic property failed {expected.summary()}")
 
@@ -236,12 +240,13 @@ def main():
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1729)
     parser.add_argument("--fuzz", type=int, default=0, help="extra generated programs")
+    parser.add_argument("--slice-fuzz", type=int, default=0, help="generated slice aliasing sequences")
     parser.add_argument("--no-reduce", action="store_true")
     args = parser.parse_args()
     compiler = None if args.reference_only else args.compiler.resolve()
     if compiler and not os.access(compiler, os.X_OK):
         parser.error(f"compiler missing or not executable: {compiler}")
-    if args.jobs < 1 or args.fuzz < 0:
+    if args.jobs < 1 or min(args.fuzz, args.slice_fuzz) < 0:
         parser.error("expected positive jobs and nonnegative fuzz count")
     cases = []
     for suite in args.suite or ["core"]:
@@ -250,6 +255,8 @@ def main():
             parser.error(f"empty suite: {suite}")
         cases.extend(batch)
     cases.extend(generated(args.fuzz, args.seed))
+    for name, source, expected in slice_programs(args.slice_fuzz, args.seed):
+        cases.append(Case(name, {"main.go": source}, model=expected))
     cases = [case for case in cases if args.filter in case.name]
     if not cases:
         parser.error("no matching cases")

@@ -47,7 +47,24 @@ def check_layout(ir, abi):
             raise SystemExit(f'non-entry alloca in block {label}: {line}')
 
 
-def check(tmp, compiler, sanitize):
+def instrument(ir):
+    # LLVM's ASan pass visits marked functions only. Keep the verified
+    # original intact and instrument a separate module for the extra run.
+    tagged = ir.with_name('tagged.ll')
+    out = ir.with_name('asan.ll')
+    text = ir.read_text(encoding='utf-8')
+    marked, count = re.subn(r'^(define .*) \{$', r'\1 sanitize_address {',
+                            text, flags=re.MULTILINE)
+    if not count or count != len(re.findall(r'^define ', text, re.MULTILINE)):
+        raise ValueError('could not mark all LLVM functions for ASan')
+    tagged.write_text(marked, encoding='utf-8')
+    run('opt', '-passes=verify,asan,verify', '-S', tagged, '-o', out)
+    if '@__asan_init' not in out.read_text(encoding='utf-8'):
+        raise ValueError('LLVM did not add ASan instrumentation')
+    return out
+
+
+def check(tmp, compiler, sanitize, generated):
     runtime = tmp / 'runtime.o'
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if sanitize else []
     run('gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *flags,
@@ -65,19 +82,25 @@ def check(tmp, compiler, sanitize):
         run(compiler, '--emit-llvm', '-o', ir, test)
         run('opt', '-passes=verify', '-disable-output', ir)
         check_layout(ir, abi)
-        for level in ['-O0', '-O2']:
-            run('clang', level, '-c', ir, '-o', obj)
-            run('gcc', *flags, obj, runtime, '-o', native)
-            actual = observe(native)
-            if actual != expected:
-                raise SystemExit(f'{test.name} {level} mismatch: {actual!r} vs {expected!r}')
-            print(test.name, level, 'OK')
+        modules = [ir, instrument(ir)] if generated else [ir]
+        for module in modules:
+            for level in ['-O0', '-O2']:
+                run('clang', level, '-c', module, '-o', obj)
+                run('gcc', *flags, obj, runtime, '-o', native)
+                actual = observe(native)
+                if actual != expected:
+                    raise SystemExit(f'{test.name} {module.name} {level} mismatch: '
+                                     f'{actual!r} vs {expected!r}')
+                print(test.name, module.name, level, 'OK', flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', type=Path, default=ROOT / 'gocaml')
     parser.add_argument('--sanitize-runtime', action='store_true')
+    parser.add_argument('--sanitize-generated', action='store_true',
+                        help='also instrument generated LLVM IR with AddressSanitizer')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        check(Path(work), args.compiler.resolve(), args.sanitize_runtime)
+        check(Path(work), args.compiler.resolve(),
+              args.sanitize_runtime or args.sanitize_generated, args.sanitize_generated)

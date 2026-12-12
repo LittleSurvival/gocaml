@@ -1,10 +1,16 @@
 # 編譯流程與所有權
 
-1. Lexer / Parser 將 UTF-8 轉為 Ast.file。Parser.parse 接受檔名及內容。Diagnostic.Error 使用從 1 起算的行與 byte 欄。型別名稱保留到名稱解析，常量整數以 Zarith 表示。
+1. Lexer / Parser 將 UTF-8 轉為 Ast.file。Parser.parse_all 接受檔名及內容，在語句和宣告邊界復原，最多回報十個錯誤，不暴露殘缺的 AST。Diagnostic.Error 使用從 1 起算的行與 byte 欄。型別名稱保留到名稱解析，常量整數以 Zarith 表示。
 2. Sema 建立套件、檔案、區塊作用域，解析函式與常量後將語句降為 Ir.program。每個變數有唯一 id。平行指派必須先算完 RHS，再依序寫入。Loop 的 continue 跳到 post。具名回傳值需顯式初始化。主程式入口呼叫全域初始化，再呼叫 Go main。
-3. Verify 驗證變數、呼叫、控制流與型別契約。Llvm.emit 把 IR 降為 LLVM CFG。字串由指標及位元組長度構成。内部呼叫使用 LLVM 型別，C 邊界拆成純量。正負號、溢位與移位規則須顯式維護，短路運算保留副作用順序。
-4. CLI 驅動 Clang 與連結器。Go 工具鏈只出現在驗證路徑。-O0 與 -O2 使用相同已檢查 IR。以 LLVM verifier 與執行差分檢查生成結果，LLVM 負責 SSA 提升、分析、最佳化與目標碼。
- 
+3. Scope、Expression、Statement 和 Term 在來源型別仍有身分時檢查指派與運算。Erase.program 轉為機器表示，保留變數 id、求值順序、短路與函式副作用。Verify 檢查儲存位置、呼叫、控制流及運算元。Llvm.emit 產生 LLVM CFG。Go 內部呼叫採 LLVM 型別，C 邊界使用固定寬度整數和指標。
+4. CLI 以 argv 啟動 opt、llc 和 clang，先驗證 IR。-O2 使用 default<O2> 並於結束後再驗證。LLVM 負責 SSA 提升、分析、最佳化、暫存器及機器碼。編譯器內含 PIC 執行期物件，最終檔案在相同目錄以 rename 發布。Go 工具鏈只出現在驗證路徑。
+
+## 記憶體與值
+
+- 字串為指標及 byte 長度。切片由 backing 指標、元素位移、長度及容量組成。nil 指向 null，非 nil 空切片保有獨立配置。重切片保留 backing。copy 使用 memmove，append 超容時重配且先讀完別名來源。成長容量為需求長度和舊容量兩倍中較大者，受配置上限約束。
+- 載入時取得參照，呼叫時轉移引數，指派時先算齊所有索引與右值再逐項釋放舊值並寫回，正常返回時清理區域儲存。字串切片和字串與 byte/rune 切片互轉各自複製。此模型限單執行緒及無循環參照的值。
+- 陣列是按值傳遞的 LLVM aggregate。動態索引暫存空間限於函式進入點分配，避免迴圈使堆疊持續成長。切片和陣列的越界錯誤在存取前檢查。
+
 ## 平行任務鎖
 
-主代理獨佔根目錄文件、建置、CLI、Ast、Diagnostic、Ir、Sema、Verify 與整合測試。Frontend 獨佔 lib/lexer.ml、lib/parser.ml、tests_frontend/。Backend 獨佔 lib/llvm.ml、runtime/、tests_backend/。Verification 獨佔 tests/、bench/。共用契約由主代理修改。子代理在獨立目錄測試，不提交。獨立審查以唯讀為原則。
+主代理獨佔根目錄文件、建置、CLI、Diagnostic、Scope、Sema、Expression、Statement、Term、Verify 與整合測試。Frontend 獨佔 Ast、Lexer、Parser、tests_frontend/。Backend 獨佔 Ir、Erase、Llvm、runtime/、tests_backend/。Verification 獨佔 tests/、bench/。共用契約經主代理確認後才修改。子代理在獨立目錄測試，不提交。獨立審查以唯讀為原則。

@@ -19,7 +19,9 @@ python3 tests/verify.py --suite core --suite challenge --suite semantic --suite 
 python3 tests/verify.py --suite compile
 python3 tests/verify.py --suite named
 python3 tests/verify.py --suite slices
+python3 tests/verify.py --filter fuzz/ --slice-fuzz 96 --fuzz 72 --seed 314159 --jobs 6
 python3 tests/survey.py --json /tmp/gocaml-survey.json
+python3 tests/survey.py --negative --json /tmp/gocaml-negative.json
 ```
 
 - `--reference-only` 單獨驗證 Go oracle。`--filter NAME` 篩選案例，`--seed N` 控制整數文法生成。生成式只使用純運算、非零除數，另檢查加零的恆等關係。以 Go 1.22 linux/amd64 的 print 格式與 stderr 作相容性比較，[Go 規格](https://go.dev/ref/spec#Bootstrapping) 容許實作差異。
@@ -27,8 +29,10 @@ python3 tests/survey.py --json /tmp/gocaml-survey.json
 - `official` 固定取自 Go 原始碼的 [testdir](https://go.dev/src/cmd/internal/testdir/testdir_test.go)，可用 `GOCAML_GO_TESTDIR` 指到對應版 test/。`official-run.txt` 中的 `// run` 會另執行並比較合併輸出與原版 .out，缺少 .out 時期望空輸出。其中 issue12411 與 abi/many_int_input 有 !386、!wasm 條件，僅驗證 linux/amd64 的可觀察行為。noinline、registerparams 等 gc 提示或 dwarf/linedirectives.go 的除錯資訊未驗證。
 - `official/build/` 的 6 項（bug110、bug155、issue5002、issue5841、issue60582、issue64826）上游僅要求 `// build`。本專案對這些可獨立執行的程式額外比較輸出及退出狀態，未將它們計入上游 `// run`。
 - `slices` 對照整數、位元組與布林切片的別名、長度與容量、複製與覆寫。append 需要配置新儲存空間時只檢查結果、長度及與原切片的獨立性，不比較擴充後容量或位址。
+- `--slice-fuzz N` 生成 N 個含 20 步操作的程式。由 Python 另以串列、偏移、長度與容量模擬共享儲存，逐步核對所有切片的內容與 copy 的回傳值。需要重配時會立即以三索引切片把容量限制到新長度，避免後續操作依賴實作選擇。模型與 Go 的輸出必須先相符，才進入兩種最佳化的差分測試。
 - `compile` 依 `official-compile.txt` 固定檔案執行上游 `// compile` 的 `go tool compile -e -p=p` 並提供 fmt 匯入設定。gocaml 僅執行 `--check`，不列入原生執行數。`named` 另驗證型別定義及別名與對應錯誤。
 - `survey.py` 僅探索 Go 1.22 測試目錄中首行為單純 `// run` 或 `// compile` 且無建置條件的檔案，執行 `--check`，統計第一筆拒絕原因。正常拒絕保留在統計中，逾時、崩潰、未定位失敗會使工具報錯。接受件數不能代表規格覆蓋率。
+- `--negative` 改掃無建置條件、首行為 `// errorcheck` 且有 ERROR 註記的檔案。接受具有一般 ERROR 註記的檔案會報錯，僅有 GC_ERROR 或 GCCGO_ERROR 的檔案單獨統計。尚未逐一比對上游診斷規則，拒絕也可能來自未支援的語法。
 - 失敗存於 `tests/failures/`。單檔自有正例另以[差分縮減](https://www.st.cs.uni-saarland.de/dd/)嘗試最多 30 次刪行，每次要求 Go 仍接受、執行正常、失敗階段一致。修復時先確認原因並將重現檔放回對應版本控制的案例目錄。
 
 ## 整數 range 的參考版本

@@ -91,6 +91,8 @@ let precedence = function
   | "*" | "/" | "%" | "<<" | ">>" | "&" | "&^" -> 5
   | _ -> 0
 
+type extent = Fixed of expr | Inferred | Unsized
+
 let rec expression p = nested p (binary 1)
 and inner_expression p = with_literals true p expression
 and elements p =
@@ -135,8 +137,16 @@ and atom p =
         need p ")";
         Paren x
     | Symbol "[" ->
-        let length, typ = array_head ~literal:true p in
-        ArrayLit (length,typ,elements p)
+        let extent, typ = sequence_head p in
+        if is p "{" then (
+          let items = elements p in
+          match extent with
+          | Fixed n -> ArrayLit (Some n,typ,items)
+          | Inferred -> ArrayLit (None,typ,items)
+          | Unsized -> SliceLit (typ,items)
+        ) else if is p "(" || is p ")" || is p "," then
+          TypeExpr (sequence_type at extent typ)
+        else unexpected p "composite literal or type conversion"
     | Symbol "func" -> error at "function literals are not supported"
     | _ -> unexpected p "expression"
   in
@@ -145,7 +155,12 @@ and postfix p e =
   let at = e.at in
   match p.token.it with
   | Symbol "(" ->
-      let args = parenthesized_list p inner_expression in
+      let spread = ref false in
+      let args = parenthesized_list p (fun p ->
+        if !spread then error (here p) "argument after '...'";
+        let x = inner_expression p in
+        if eat p "..." then (spread := true; {at=x.at;it=Spread x}) else x)
+      in
       nested p (fun p -> postfix p {at;it=Call (e,args)})
   | Symbol "." ->
       bump p;
@@ -156,9 +171,11 @@ and postfix p e =
       let first = if is p ":" then None else Some (inner_expression p) in
       let operation =
         if eat p ":" then (
-          let last = if is p "]" then None else Some (inner_expression p) in
-          if is p ":" then error (here p) "three-index slices are not supported";
-          Slice (e,first,last)
+          if is p "]" then Slice (e,first,None)
+          else
+            let last = inner_expression p in
+            if eat p ":" then FullSlice (e,first,last,inner_expression p)
+            else Slice (e,first,Some last)
         ) else match first with
           | Some index -> Index (e,index)
           | None -> unexpected p "index"
@@ -167,26 +184,29 @@ and postfix p e =
       nested p (fun p -> postfix p {at;it=operation})
   | _ -> e
 
-and array_head ~literal p =
+and sequence_head p =
   need p "[";
-  let length =
-    if is p "]" then error (here p) "slice types are not supported"
-    else if is p "..." then (
-      if not literal then error (here p) "inferred array length requires a literal";
-      bump p; None
-    ) else Some (inner_expression p)
+  let extent =
+    if is p "]" then Unsized
+    else if eat p "..." then Inferred
+    else Fixed (inner_expression p)
   in
   need p "]";
-  length, nested p parse_type
+  extent, nested p parse_type
+and sequence_type at extent elem =
+  match extent with
+  | Unsized -> SliceType elem
+  | Fixed length -> Array (length,elem)
+  | Inferred -> error at "inferred array length requires a literal"
 and parse_type p =
   if eat p "(" then (
     let t = nested p parse_type in
     need p ")";
     t
   ) else if is p "[" then (
-    match array_head ~literal:false p with
-    | Some length,typ -> Array (length,typ)
-    | None,_ -> unexpected p "array length"
+    let at = here p in
+    let extent,typ = sequence_head p in
+    sequence_type at extent typ
   ) else Named (ident p)
 
 let expressions p = nonempty_list p expression
@@ -217,8 +237,12 @@ let parameters p =
          | None -> error id.at "mixed named and unnamed parameters"
          | Some typ -> resolve current ((Some id,typ)::acc) rest)
     | (None,Some typ)::_ when named ->
-        let at = match typ with Named id -> id.at | Array (length,_) -> length.at in
-        error at "mixed named and unnamed parameters"
+        let rec location = function
+          | Named id -> id.at
+          | Array (length,_) -> length.at
+          | SliceType elem -> location elem
+        in
+        error (location typ) "mixed named and unnamed parameters"
     | (Some id,None)::rest -> resolve None ((None,Named id)::acc) rest
     | (None,Some typ)::rest -> resolve None ((None,typ)::acc) rest
     | (None,None)::_ -> unexpected p "parameter type"

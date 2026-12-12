@@ -14,7 +14,7 @@ check: all
 	python3 integration/cli.py
 	sh tests_frontend/differential.sh
 	python3 tests/verify.py --suite compile
-	python3 tests/verify.py --suite core --suite official --suite challenge --suite semantic --suite named --suite range --fuzz 12
+	python3 tests/verify.py --suite core --suite official --suite challenge --suite semantic --suite named --suite range --suite slices --fuzz 12 --slice-fuzz 6
 
 test: check
 	python3 tests_backend/check.py --sanitize-runtime

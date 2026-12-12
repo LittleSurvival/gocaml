@@ -52,7 +52,7 @@ void gc_retain(unsigned char *data) {
     unsigned char *base = data - sizeof count;
     memcpy(&count, base, sizeof count);
     if (count == UINT64_MAX)
-        panic("string reference count overflow");
+        panic("reference count overflow");
     if (count != 0) {
         ++count;
         memcpy(base, &count, sizeof count);
@@ -119,18 +119,31 @@ int32_t gc_compare(const unsigned char *a, uint64_t alen,
 
 /* Signed negatives are passed sign-extended, so their unsigned value also
  * falls outside the Unicode range. Go substitutes U+FFFD for invalid runes. */
-unsigned char *gc_encode(uint64_t value, uint64_t *length) {
+static uint32_t scalar(uint64_t value) {
     if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))
-        value = 0xfffd;
-    uint64_t n = value < 0x80 ? 1 : value < 0x800 ? 2 : value < 0x10000 ? 3 : 4;
+        return 0xfffd;
+    return (uint32_t)value;
+}
+
+static unsigned encoded_size(uint32_t value) {
+    return value < 0x80 ? 1 : value < 0x800 ? 2 : value < 0x10000 ? 3 : 4;
+}
+
+static unsigned encode_into(unsigned char *data, uint32_t value) {
+    unsigned n = encoded_size(value);
     static const unsigned char lead[] = {0, 0, 0xc0, 0xe0, 0xf0};
-    unsigned char *data = allocate(n);
-    *length = n;
-    for (uint64_t k = n - 1; k > 0; --k) {
+    for (unsigned k = n - 1; k > 0; --k) {
         data[k] = 0x80 | (value & 0x3f);
         value >>= 6;
     }
     data[0] = lead[n] | value;
+    return n;
+}
+
+unsigned char *gc_encode(uint64_t value, uint64_t *length) {
+    uint32_t rune = scalar(value);
+    unsigned char *data = allocate(encoded_size(rune));
+    *length = encode_into(data, rune);
     return data;
 }
 
@@ -178,3 +191,161 @@ void gc_print_bool(int32_t err, int32_t b) {
 
 void gc_print_char(int32_t err, int32_t c) { fputc(c, stream(err)); }
 void gc_flush(int32_t err) { fflush(stream(err)); }
+
+/* Single-dimensional slices of pointer-free scalars. An LLVM %slice is
+ * passed indirectly, never as a C aggregate. Each owned descriptor retains
+ * exactly one reference to root, including when its visible length is zero.
+ * offset, len and cap are measured in elements, not bytes. */
+typedef struct {
+    unsigned char *root;
+    uint64_t offset, len, cap;
+} gc_header;
+
+_Static_assert(sizeof(gc_header) == 32, "invalid slice ABI");
+
+static uint64_t max_elements(uint64_t width) {
+    if (width != 1 && width != 2 && width != 4 && width != 8)
+        panic("invalid scalar width");
+    return (UINT64_C(1) << 48) / width;
+}
+
+static unsigned char *backing(uint64_t capacity, uint64_t width) {
+    /* Even make([]T,0) is non-nil. The extra byte gives empty slices
+     * a valid, distinct-from-null root. Leave capacity slack zeroed. */
+    uint64_t bytes = capacity ? capacity * width : 1;
+    unsigned char *base = calloc(1, sizeof(uint64_t) + bytes);
+    if (!base)
+        panic("out of memory");
+    const uint64_t count = 1;
+    memcpy(base, &count, sizeof count);
+    return base + sizeof count;
+}
+
+void gc_make(gc_header *out, uint64_t len, uint64_t cap, uint64_t width) {
+    uint64_t max = max_elements(width);
+    if (len > max)
+        panic("makeslice: len out of range");
+    if (cap > max || len > cap)
+        panic("makeslice: cap out of range");
+    *out = (gc_header){backing(cap, width), 0, len, cap};
+}
+
+/* Conversion always copies. Sharing storage with mutable slices would let
+ * subsequent writes change an immutable Go string. Even "" yields a
+ * non-nil slice. Unlike byte conversion, rune conversion transcodes UTF-8. */
+void gc_to_slice(gc_header *out, const unsigned char *s, uint64_t n, uint64_t width) {
+    if (width == 1) {
+        gc_make(out, n, n, 1);
+        if (n)
+            memcpy(out->root, s, n);
+        return;
+    }
+    if (width != 4)
+        panic("invalid string conversion");
+    uint64_t count = 0;
+    for (uint64_t i = 0; i < n; i += gc_decode(s + i, n - i, 1))
+        ++count;
+    gc_make(out, count, count, 4);
+    uint64_t pos = 0;
+    for (uint64_t i = 0; i < n; i += gc_decode(s + i, n - i, 1)) {
+        uint32_t rune = (uint32_t)gc_decode(s + i, n - i, 0);
+        memcpy(out->root + pos, &rune, sizeof rune);
+        pos += sizeof rune;
+    }
+}
+
+static uint32_t read_rune(const unsigned char *ptr) {
+    uint32_t bits;
+    memcpy(&bits, ptr, sizeof bits);
+    return scalar(bits);
+}
+
+unsigned char *gc_from_slice(const unsigned char *s, uint64_t count,
+                             uint64_t width, uint64_t *length) {
+    if (width == 1) {
+        *length = count;
+        unsigned char *bytes = allocate(count);
+        if (count)
+            memcpy(bytes, s, count);
+        return bytes;
+    }
+    if (width != 4 || count > max_elements(4))
+        panic("invalid slice conversion");
+    uint64_t bytes = 0;
+    for (uint64_t i = 0; i < count; ++i)
+        bytes += encoded_size(read_rune(s + 4*i));
+    unsigned char *data = allocate(bytes);
+    uint64_t pos = 0;
+    for (uint64_t i = 0; i < count; ++i)
+        pos += encode_into(data + pos, read_rune(s + 4*i));
+    *length = bytes;
+    return data;
+}
+
+static _Noreturn void view_error(uint64_t value, uint64_t bound, int negative,
+                                 const char *before, const char *after,
+                                 int capacity) {
+    fprintf(stderr, "panic: runtime error: slice bounds out of range [%s", before);
+    if (negative) {
+        fprintf(stderr, "-%" PRIu64 "%s]\n", (uint64_t)0 - value, after);
+    } else if (capacity) {
+        fprintf(stderr, "%" PRIu64 "] with capacity %" PRIu64 "\n", value, bound);
+    } else {
+        const char *suffix = strcmp(after, "::") == 0 ? ":" : "";
+        fprintf(stderr, "%" PRIu64 ":%" PRIu64 "%s]\n", value, bound, suffix);
+    }
+    exit(2);
+}
+
+/* flags bits 0..2 mark signed lo, hi and max. Bit 3 is full-slice syntax.
+ * Validation proceeds from the highest bound to the lowest. */
+void gc_view(gc_header *s, uint64_t lo, uint64_t hi, uint64_t max, int32_t flags) {
+    int full = flags & 8;
+    if (max > s->cap)
+        view_error(max, s->cap, (flags & 4) && max > INT64_MAX, "::", "", 1);
+    if (hi > max)
+        view_error(hi, max, (flags & 2) && hi > INT64_MAX, ":", full ? ":" : "", !full);
+    if (lo > hi)
+        view_error(lo, hi, (flags & 1) && lo > INT64_MAX, "", full ? "::" : ":", 0);
+    s->offset += lo;
+    s->len = hi - lo;
+    s->cap = max - lo;
+}
+
+void gc_append(gc_header *s, const unsigned char *src, uint64_t n, uint64_t width) {
+    if (!n)
+        return;
+    uint64_t max = max_elements(width);
+    if (n > max - s->len)
+        panic("growslice: len out of range");
+    uint64_t len = s->len + n;
+    if (len > s->cap) {
+        /* Growth factor is implementation-defined. Allocate at least len.
+         * Keep the old reference alive until all aliased reads finish. */
+        uint64_t cap = 2 * s->cap;
+        if (cap < len || cap > max)
+            cap = len;
+        unsigned char *data = backing(cap, width);
+        if (s->len)
+            memcpy(data, s->root + s->offset * width, s->len * width);
+        memcpy(data + s->len * width, src, n * width);
+        gc_release(s->root);
+        *s = (gc_header){data, 0, len, cap};
+    } else {
+        memmove(s->root + (s->offset + s->len) * width, src, n * width);
+        s->len = len;
+    }
+}
+
+uint64_t gc_copy(unsigned char *dst, uint64_t dlen,
+                 const unsigned char *src, uint64_t slen, uint64_t width) {
+    uint64_t count = dlen < slen ? dlen : slen;
+    if (count)
+        memmove(dst, src, count * width);
+    return count;
+}
+
+void gc_clear(unsigned char *data, uint64_t count, uint64_t width) {
+    if (count)
+        memset(data, 0, count * width);
+}

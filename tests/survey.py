@@ -17,14 +17,21 @@ DIRS = (".", "ken", "chan", "interface", "syntax", "dwarf", "fixedbugs", "codege
         "runtime", "abi", "typeparam", "typeparam/mdempsky", "arenas")
 
 
-def selected(testdir):
+def selected(testdir, negative=False):
     for directory in DIRS:
         for path in sorted((testdir / directory).glob("*.go")):
             if path.name.startswith(("_", ".")):
                 continue
             data = path.read_bytes().lstrip()
             recipe = data.partition(b"\n")[0].strip()
-            if recipe not in (b"// run", b"// compile"):
+            if negative:
+                if recipe != b"// errorcheck" or b"ERROR" not in data:
+                    continue
+                # GC_ERROR and GCCGO_ERROR alone can encode compiler-specific
+                # constraints such as a maximum frame size.
+                if not re.search(rb"(?://|/\*)\s*ERROR\b", data):
+                    recipe = b"// implementation"
+            elif recipe not in (b"// run", b"// compile"):
                 continue
             if re.search(rb"(?m)^//(?:go:build| *\+build)\s", data):
                 continue
@@ -54,6 +61,7 @@ def main():
     parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--json", type=Path, help="record per-file diagnostics")
+    parser.add_argument("--negative", action="store_true", help="probe plain // errorcheck files instead")
     args = parser.parse_args()
     compiler = args.compiler.resolve()
     if not os.access(compiler, os.X_OK) or args.jobs < 1:
@@ -62,20 +70,21 @@ def main():
     if env.rc:
         parser.error(env.summary())
     testdir = Path(os.getenv("GOCAML_GO_TESTDIR", Path(os.fsdecode(env.out.strip())) / "test")).resolve()
-    tasks = [(compiler, testdir, *pair) for pair in selected(testdir)]
+    tasks = [(compiler, testdir, *pair) for pair in selected(testdir, args.negative)]
     if not tasks:
-        parser.error(f"no // run or // compile inputs under {testdir}")
+        parser.error(f"no matching inputs under {testdir}")
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(inspect, tasks, chunksize=8))
     print(f"{testdir} {len(rows)} single-file probes (--check only)")
-    for recipe in ("run", "compile"):
+    for recipe in (("errorcheck", "implementation") if args.negative else ("run", "compile")):
         counts = Counter(r["status"] for r in rows if r["recipe"] == recipe)
         print(f"{recipe}: {dict(counts)}")
     reasons = Counter(r["reason"] for r in rows if r["status"] == "rejected")
     print("Most frequent first diagnostics")
     for reason, count in reasons.most_common(12):
         print(f"{count:5d}  {reason}")
-    issues = [r for r in rows if r["status"] not in ("accepted", "rejected")]
+    issues = [r for r in rows if r["status"] not in ("accepted", "rejected")
+              or r["recipe"] == "errorcheck" and r["status"] == "accepted"]
     for row in issues:
         print(row)
     if args.json:

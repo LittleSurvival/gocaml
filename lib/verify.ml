@@ -8,10 +8,17 @@ let ordered t = integer t || t=String
 let array = function
   | Array (size,ty) when size>=0 && size<=4096 && (integer ty || ty=Bool) -> size,ty
   | _ -> failwith "invalid IR: array type"
+let slice = function
+  | SliceTy ty when integer ty || ty=Bool -> ty
+  | _ -> failwith "invalid IR: slice type"
+let element = function SliceTy _ as t -> slice t | t -> snd (array t)
+let copyable dst src =
+  let t = slice dst in
+  if src=String then t=Uint8 else t=slice src
 let check (p:program) =
   let validate ty =
     require "defined type after erasure" (ty=representation ty);
-    match ty with Array _ -> ignore (array ty) | _ -> () in
+    match ty with Array _ | SliceTy _ -> ignore (element ty) | _ -> () in
   let funcs = Hashtbl.create 64 and ids = Hashtbl.create 128 in
   let register global v =
     require "storage class" (v.global = global);
@@ -39,8 +46,22 @@ let check (p:program) =
        | Const (Boolean _) -> require "boolean literal" (e.ty=Bool)
        | Const (Bytes _) -> require "string literal" (e.ty=String)
        | Load v -> var v; require "load" (v.ty=e.ty)
+       | Nil -> ignore (slice e.ty)
+       | Make (n,m) -> ignore (slice e.ty); int n; Option.iter int m
+       | Cap x -> ignore (slice (expr x)); require "capacity" (e.ty=Int)
+       | View (x,lo,hi,m) ->
+           same x; ignore (slice e.ty);
+           List.iter (Option.iter int) [lo;hi;m];
+           require "full slice needs high bound" (m=None || hi<>None)
+       | Append (x,xs) ->
+           same x;
+           let t = slice e.ty in
+           List.iter (fun value -> require "append" (expr value=t)) xs
+       | AppendSlice (x,y) ->
+           same x; require "append slice" (copyable e.ty (expr y))
+       | Copy (x,y) -> require "copy" (e.ty=Int && copyable (expr x) (expr y))
        | Literal items ->
-           let n,t = array e.ty in
+           let n,t = match e.ty with SliceTy t -> 4096,t | ty -> array ty in
            let seen = Hashtbl.create 8 in
            List.iter (fun (index,value) ->
              require "element" (index>=0 && index<n && expr value=t && not (Hashtbl.mem seen index));
@@ -56,22 +77,24 @@ let check (p:program) =
            require "binary" (match op with
              | "<<" | ">>" -> integer a && integer b && e.ty=a
              | "&&" | "||" -> a=Bool && b=Bool && e.ty=Bool
-             | "==" | "!=" -> a=b && e.ty=Bool
+             | "==" | "!=" -> a=b && e.ty=Bool &&
+                 (match a with SliceTy _ -> x.op=Nil || y.op=Nil | _ -> true)
              | "<" | ">" | "<=" | ">=" -> a=b && ordered a && e.ty=Bool
              | "+" | "min" | "max" -> a=b && a=e.ty && ordered a
              | "-" | "*" | "/" | "%" | "|" | "&" | "^" | "&^" -> integer a && a=b && a=e.ty
              | _ -> false)
        | Convert x ->
            let a = expr x in
-           require "conversion" (a=e.ty || integer a && (integer e.ty || e.ty=String))
+           require "conversion" (a=e.ty || Term.text_conversion a e.ty ||
+                                 integer a && (integer e.ty || e.ty=String))
        | Len x ->
            let t = expr x in
-           if t<>String then ignore (array t);
+           if t<>String then ignore (element t);
            require "length" (e.ty=Int)
        | Index (x,i) ->
            let t = expr x in
            int i;
-           require "index" (e.ty=(if t=String then Uint8 else snd (array t)))
+           require "index" (e.ty=(if t=String then Uint8 else element t))
        | Slice (x,a,b) -> string x; Option.iter int a; Option.iter int b;
            require "substring" (e.ty=String)
        | Decode (x,i) | DecodeWidth (x,i) ->
@@ -93,6 +116,14 @@ let check (p:program) =
       var v;
       require "index type" (integer (expr i));
       snd (array v.ty) in
+    let check_slice base i =
+      require "slice index type" (integer (expr i));
+      slice (expr base) in
+    let update t op y =
+      let b = expr y in
+      require "element update" (integer t &&
+        (if op="<<" || op=">>" then integer b
+         else t=b && List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^"])) in
     let rec block loop breakable = List.iter (function
       | Assign (targets,values) ->
           let ts = rhs values in
@@ -100,13 +131,11 @@ let check (p:program) =
           List.iter2 (fun dst ty -> match dst with
             | None -> ()
             | Some (Slot v) -> var v; require "assign" (ty=v.ty)
+            | Some (SliceElement (x,i)) -> require "slice element store" (check_slice x i=ty)
             | Some (Element (v,i)) -> require "element store" (check_element v i=ty)) targets ts
-      | Update (v,i,op,y) ->
-          let t = check_element v i in
-          let b = expr y in
-          require "array update" (integer t &&
-            (if op="<<" || op=">>" then integer b
-             else t=b && List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^"]))
+      | Update (v,i,op,y) -> update (check_element v i) op y
+      | SliceUpdate (x,i,op,y) -> update (check_slice x i) op y
+      | Clear x -> ignore (slice (expr x))
       | Set (vs,values) ->
           let ts = rhs values in
           require "assignment arity" (List.length vs = List.length ts);

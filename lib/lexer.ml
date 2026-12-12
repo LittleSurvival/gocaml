@@ -16,6 +16,8 @@ type t = {
   mutable line : int;
   mutable bol : int;
   mutable insert_semi : bool;
+  mutable before_package : bool;
+  mutable function_hint : (loc * string) option;
 }
 
 let position s = { file = s.file; line = s.line; column = s.offset - s.bol + 1 }
@@ -31,7 +33,8 @@ let newline s =
    offsets are one-based byte positions, as in go/token.Position. *)
 let create file source =
   let start = if String.starts_with ~prefix:"\xef\xbb\xbf" source then 3 else 0 in
-  let s = { file; source; offset=start; line=1; bol=0; insert_semi=false } in
+  let s = { file; source; offset=start; line=1; bol=0; insert_semi=false;
+            before_package=true; function_hint=None } in
   while not (eof s) do
     match peek s 0 with
     | '\000' -> error (position s) "NUL byte in source"
@@ -58,6 +61,43 @@ let ends_statement = function
   | Symbol ("break" | "continue" | "fallthrough" | "return" | "++" | "--" | ")" | "]" | "}") -> true
   | _ -> false
 
+(* cmd/compile/internal/noder and syntax/scanner.go recognize //go: only
+   in a line comment. Do not quietly discard directives affecting linkage,
+   embedded data, pointer lifetime or runtime invariants. *)
+let directive s =
+  if peek s 2 = 'g' && peek s 3 = 'o' && peek s 4 = ':' then (
+    let at = { (position s) with column=s.offset - s.bol + 3 } in
+    let start =
+      if s.bol = 0 && String.starts_with ~prefix:"\xef\xbb\xbf" s.source then 3
+      else s.bol
+    in
+    for i = start to s.offset - 1 do
+      match s.source.[i] with
+      | ' ' | '\t' | '\r' -> ()
+      | _ -> error at "misplaced compiler directive"
+    done;
+    let rec word n =
+      match peek s n with
+      | ' ' | '\t' | '\n' | '\r' | '\000' -> String.sub s.source (s.offset+5) (n-5)
+      | _ -> word (n+1)
+    in
+    let name = word 5 in
+    match name with
+    | "systemstack" | "nowritebarrier" | "nowritebarrierrec" | "yeswritebarrierrec" ->
+        error at "//go:%s only allowed in runtime" name
+    | "embed" | "linkname" | "noescape" | "uintptrescapes" | "uintptrkeepalive"
+    | "notinheap" | "nosplit" | "wasmimport" | "wasmexport" | "debug" ->
+        error at "unsupported //go:%s directive" name
+    | _ when String.starts_with ~prefix:"cgo_" name ->
+        error at "unsupported //go:%s directive" name
+    | "build" when not s.before_package -> error at "misplaced //go:build directive"
+    | "noinline" | "registerparams" | "nocheckptr" | "norace" ->
+        s.function_hint <- Some (at,name)
+    (* Explicit input files bypass build selection. Other tools can use
+       their own directives, e.g. go:generate, without affecting code. *)
+    | _ -> ()
+  )
+
 (* A block comment contributes a newline at its first LF, even if the next
    token starts on the same line as the closing delimiter. *)
 let rec skip s =
@@ -68,6 +108,7 @@ let rec skip s =
       newline s;
       if s.insert_semi then Some at else skip s
   | '/', '/' ->
+      directive s;
       while not (eof s) && peek s 0 <> '\n' do advance s done;
       skip s
   | '/', '*' ->
@@ -257,5 +298,10 @@ let next s : token =
         in
         at, kind
   in
+  (match s.function_hint, it with
+   | Some _, Symbol "func" -> s.function_hint <- None
+   | Some (loc,name), _ -> error loc "misplaced //go:%s directive" name
+   | None, _ -> ());
+  s.before_package <- false;
   s.insert_semi <- ends_statement it;
   { at; it }

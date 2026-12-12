@@ -90,6 +90,39 @@ def named():
     yield "type T bool; var x T = !(2 < n); if x {}"
 
 
+def slices():
+    # Full slices are grammatical on any operand. Sema must reject a string.
+    yield "var a,b,c int; var x = s[a:b:c]; _ = x"
+    yield "var x = s[0:1:2]; _ = x"
+    bounds = ("-1", "0", "1", "3", "n", "u", "b", "s", "1<<63", "1<<n")
+    for low, high in product(bounds, bounds):
+        yield f"var v []int; _ = v[{low}:{high}]"
+        yield f"_ = make([]byte,{low},{high})"
+    for low, high, maximum in product(("", "0", "2", "n"), bounds, bounds):
+        yield f"var v []int; _ = v[{low}:{high}:{maximum}]"
+    for ty, val in product(("int", "byte", "bool"), ("0", "256", "n", "u", "b", "s", "nil")):
+        yield f"var v []{ty}; _ = append(v,{val})"
+        yield f"_ = []{ty}{{0:{val}}}"
+    for a, b in product(("int", "byte", "bool"), repeat=2):
+        setup = f"var x []{a}; var y []{b}; "
+        yield setup + "_ = append(x,y...)"
+        yield setup + "_ = append(x,y)"
+        yield setup + "_ = copy(x,y)"
+        yield setup + "_ = x == y"
+    yield "type X []int; var v X; _=append(v,1,2)"
+    yield "type X []int; var v X; _=make(X,1); clear(v)"
+    yield "var v []int; v=nil; _=v==nil"
+    yield "var v []int; _=nil!=v"
+    yield "var v []int; _=append(v)"
+    yield "var v []int; _=append(v,1,v...)"
+    yield "var v []int; _=append(v,nil...)"
+    yield "var v []int; _=append(v,1,nil...)"
+    yield "var v []int; _=copy(v,nil)"
+    yield "var v []int; _=copy(nil,v)"
+    yield "var v []int; _=clear(v)"
+    yield "var v []int; _=v[0]; v[0]++"
+
+
 def run(command, source):
     result = subprocess.run(command, cwd=ROOT, input=source, check=True,
                             stdout=subprocess.PIPE, timeout=120, encoding="utf-8")
@@ -125,4 +158,4 @@ def compare(cases):
 
 if __name__ == "__main__":
     subprocess.run(["go", "version"], check=True)
-    compare([*scalars(), *arrays(), *named()])
+    compare([*scalars(), *arrays(), *named(), *slices()])

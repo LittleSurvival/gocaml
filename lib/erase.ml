@@ -9,6 +9,14 @@ let rec expression e =
   let ty = representation e.ty in
   let op = match e.op with
     | Const _ as op -> op
+    | Nil -> Nil
+    | Make (len,cap) -> Make (expression len, Option.map expression cap)
+    | Cap x -> Cap (expression x)
+    | View (x,lo,hi,m) ->
+        View (expression x, Option.map expression lo, Option.map expression hi, Option.map expression m)
+    | Append (x,xs) -> Append (expression x, List.map expression xs)
+    | AppendSlice (x,y) -> AppendSlice (expression x,expression y)
+    | Copy (x,y) -> Copy (expression x,expression y)
     | Load v -> Load (variable v)
     | Literal items -> Literal (List.map (fun (index,x) -> index, expression x) items)
     | Unary (op,x) -> Unary (op,expression x)
@@ -34,10 +42,14 @@ let values = function
 
 let target = function
   | Slot v -> Slot (variable v)
+  | SliceElement (x,index) -> SliceElement (expression x,expression index)
   | Element (v,index) -> Element (variable v,expression index)
 
 let rec statement = function
   | Assign (targets,rhs) -> Assign (List.map (Option.map target) targets,values rhs)
+  | Clear x -> Clear (expression x)
+  | SliceUpdate (x,index,op,rhs) ->
+      SliceUpdate (expression x,expression index,op,expression rhs)
   | Update (v,index,op,rhs) -> Update (variable v,expression index,op,expression rhs)
   | Set (vars,rhs) -> Set (List.map (Option.map variable) vars,values rhs)
   | Invoke (name,args,tys) -> Invoke (name,List.map expression args,List.map representation tys)
@@ -61,4 +73,3 @@ let func fn =
 
 let program p =
   { globals = List.map variable p.globals; funcs = List.map func p.funcs }
-

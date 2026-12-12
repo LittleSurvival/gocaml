@@ -6,6 +6,14 @@ open Printf
 let prelude = {|target triple = "x86_64-pc-linux-gnu"
 
 %str = type { ptr, i64 }
+%slice = type { ptr, i64, i64, i64 }
+declare void @gc_make(ptr, i64, i64, i64)
+declare void @gc_view(ptr, i64, i64, i64, i32)
+declare void @gc_append(ptr, ptr, i64, i64)
+declare i64 @gc_copy(ptr, i64, ptr, i64, i64)
+declare void @gc_clear(ptr, i64, i64)
+declare void @gc_to_slice(ptr, ptr, i64, i64)
+declare ptr @gc_from_slice(ptr, i64, i64, ptr)
 declare void @gc_negshift() noreturn
 declare void @gc_divzero() noreturn
 declare void @gc_panic_exit() noreturn
@@ -36,7 +44,9 @@ entry:
 |}
 
 let rec llvm_type = function
-  | Defined _ -> invalid_arg "defined type reached LLVM lowering"
+  | UntypedNil | Defined _ -> invalid_arg "unresolved type reached LLVM lowering"
+  | SliceTy (Defined _ | UntypedNil) -> invalid_arg "unresolved slice element type"
+  | SliceTy _ -> "%slice"
   | Array (n, elem) -> sprintf "[%d x %s]" n (llvm_type elem)
   | Bool -> "i1"
   | String -> "%str"
@@ -116,16 +126,18 @@ let make_string b ptr len =
   let partial = temp b "insertvalue %%str poison, ptr %s, 0" ptr in
   temp b "insertvalue %%str %s, i64 %s, 1" partial len
 
-(* Every computed string owns one reference. A read duplicates ownership.
+(* Every computed string or slice owns one reference. A read duplicates ownership.
    Calls transfer arguments to parameter slots. Stores and returns move
    references, and all other consumers release them after use. *)
+let managed = function String | SliceTy _ -> true | _ -> false
+let owner b ty value = temp b "extractvalue %s %s, 0" (llvm_type ty) value
 let release b (ty, value) =
-  if ty = String then instr b "call void @gc_release(ptr %s)" (data b value)
+  if managed ty then instr b "call void @gc_release(ptr %s)" (owner b ty value)
 
 let load b (v : var) = temp b "load %s, ptr %s" (llvm_type v.ty) (slot v)
 
 let drop_slot b (v : var) =
-  if v.ty = String then release b (v.ty, load b v)
+  if managed v.ty then release b (v.ty, load b v)
 
 let store b (v : var) value =
   instr b "store %s %s, ptr %s" (llvm_type v.ty) value (slot v)
@@ -220,9 +232,13 @@ let typed (ty, value) = llvm_type ty ^ " " ^ value
 (* Array values are LLVM aggregates. Dynamic element access needs an
    address. Put scratch storage in the entry block even if evaluated inside
    a loop, so iterations cannot grow the stack. *)
-let spill b ty value =
+let scratch b ty =
   let reg = fresh b "%scratch" in
   bprintf b.entry "  %s = alloca %s\n" reg (llvm_type ty);
+  reg
+
+let spill b ty value =
+  let reg = scratch b ty in
   instr b "store %s %s, ptr %s" (llvm_type ty) value reg;
   reg
 
@@ -244,21 +260,24 @@ let checked_address b ty base (index, is_signed) =
   panic_if b outside "@gc_bounds(i64 %s, i64 %d, i32 %d)" index n is_signed;
   element_address b ty base index
 
+let indexed_loop b count_limit visit =
+  let nonempty = temp b "icmp ne i64 %s, 0" count_limit in
+  let enter = b.current and body = fresh b "items" in
+  let step = fresh b "next" and done_ = fresh b "end_items" in
+  let count = fresh b "%pos" in
+  branch b nonempty body done_;
+  start b body;
+  let i = temp b "phi i64 [ 0, %%%s ], [ %s, %%%s ]" enter count step in
+  visit i;
+  jump b step;
+  start b step;
+  instr b "%s = add i64 %s, 1" count i;
+  let more = temp b "icmp ult i64 %s, %s" count count_limit in
+  branch b more body done_;
+  start b done_
+
 let array_loop b n visit =
-  if n > 0 then (
-    let enter = b.current and body = fresh b "items" in
-    let step = fresh b "next" and done_ = fresh b "end_items" in
-    let count = fresh b "%pos" in
-    jump b body;
-    start b body;
-    let i = temp b "phi i64 [ 0, %%%s ], [ %s, %%%s ]" enter count step in
-    visit i;
-    jump b step;
-    start b step;
-    instr b "%s = add i64 %s, 1" count i;
-    let more = temp b "icmp ult i64 %s, %d" count n in
-    branch b more body done_;
-    start b done_)
+  if n > 0 then indexed_loop b (string_of_int n) visit
 
 let compare_arrays b op ty lhs rhs =
   let n, elem = array_type ty in
@@ -287,14 +306,110 @@ let assign b destinations vs =
     | Some dest -> drop_slot b dest; store b dest value
   ) destinations vs
 
+(* Descriptors own the base address, independent of the visible offset.
+   Scratch descriptors are borrowed by the C runtime. Make produces a new
+   owner, View forwards it, and Append consumes and replaces it on growth. *)
+let slice_element = function
+  | SliceTy elem when integer elem || elem = Bool -> elem
+  | _ -> invalid_arg "invalid slice element"
+
+let element_size ty =
+  let elem = slice_element ty in
+  if elem = Bool then 1 else width elem / 8
+
+let slice_len b value = temp b "extractvalue %%slice %s, 2" value
+let capacity b value = temp b "extractvalue %%slice %s, 3" value
+let slice_address b ty value index =
+  let base = owner b ty value in
+  let offset = temp b "extractvalue %%slice %s, 1" value in
+  let pos = temp b "add i64 %s, %s" offset index in
+  temp b "getelementptr %s, ptr %s, i64 %s" (llvm_type (slice_element ty)) base pos
+
+let checked_slice_address b ty value (index,is_signed) =
+  let len = slice_len b value in
+  let outside = temp b "icmp uge i64 %s, %s" index len in
+  panic_if b outside "@gc_bounds(i64 %s, i64 %s, i32 %d)" index len is_signed;
+  slice_address b ty value index
+
+let make_slice b ty len cap =
+  let dst = scratch b ty in
+  instr b "call void @gc_make(ptr %s, i64 %s, i64 %s, i64 %d)" dst len cap (element_size ty);
+  temp b "load %%slice, ptr %s" dst
+
+let append b ty value source n =
+  let dst = spill b ty value in
+  instr b "call void @gc_append(ptr %s, ptr %s, i64 %s, i64 %d)"
+    dst source n (element_size ty);
+  temp b "load %%slice, ptr %s" dst
+
 let rec expression b expr =
   (match expr.ty with
-   | Defined _ | Array (_, Defined _) -> invalid_arg "defined expression reached LLVM lowering"
+   | UntypedNil | Defined _ | Array (_, Defined _) | SliceTy (Defined _ | UntypedNil) -> invalid_arg "defined expression reached LLVM lowering"
    | _ -> ());
   match expr.op with
   | Const (Number z) -> Z.to_string z
   | Const (Boolean v) -> string_of_bool v
   | Const (Bytes s) -> literal b s
+  | Nil -> "zeroinitializer"
+  | Make (len,cap) ->
+      let len = fst (evaluate_index b len) in
+      let cap = match cap with None -> len | Some e -> fst (evaluate_index b e) in
+      make_slice b expr.ty len cap
+  | Literal elements when (match expr.ty with SliceTy _ -> true | _ -> false) ->
+      let count = List.fold_left (fun n (i,_) -> max n (i+1)) 0 elements in
+      let len = string_of_int count in
+      let value = make_slice b expr.ty len len in
+      List.iter (fun (i,e) ->
+        let item = expression b e in
+        let addr = slice_address b expr.ty value (string_of_int i) in
+        instr b "store %s %s, ptr %s" (llvm_type e.ty) item addr
+      ) elements;
+      value
+  | View (x,lo,hi,m) ->
+      let value = expression b x in
+      let bound default = function
+        | None -> default (), 0
+        | Some e -> evaluate_index b e
+      in
+      let lo, ls = bound (fun () -> "0") lo in
+      let hi, hs = bound (fun () -> slice_len b value) hi in
+      let limit, ms = bound (fun () -> capacity b value) m in
+      let flags = ls + 2*hs + 4*ms + 8*Bool.to_int (Option.is_some m) in
+      let ptr = spill b expr.ty value in
+      instr b "call void @gc_view(ptr %s, i64 %s, i64 %s, i64 %s, i32 %d)"
+        ptr lo hi limit flags;
+      temp b "load %%slice, ptr %s" ptr
+  | Append (x,xs) ->
+      let value = expression b x in
+      let elem = slice_element x.ty in
+      let count = List.length xs in
+      if count = 0 then value else (
+        let ty = Array (count,elem) in
+        let buf = scratch b ty in
+        List.iteri (fun index e ->
+          let item = expression b e in
+          let addr = element_address b ty buf (string_of_int index) in
+          instr b "store %s %s, ptr %s" (llvm_type elem) item addr
+        ) xs;
+        append b x.ty value buf (string_of_int count))
+  | (AppendSlice (x,y) | Copy (x,y)) as op ->
+      let source_elem = if y.ty = String then Uint8 else slice_element y.ty in
+      if slice_element x.ty <> source_elem then invalid_arg "slice element mismatch";
+      let dest = expression b x in
+      let src = expression b y in
+      let data, n = if y.ty = String then data b src, length b src
+        else slice_address b y.ty src "0", slice_len b src in
+      let result = match op with
+        | AppendSlice _ -> append b x.ty dest data n
+        | _ ->
+            let ptr = slice_address b x.ty dest "0" and len = slice_len b dest in
+            let copied = temp b "call i64 @gc_copy(ptr %s, i64 %s, ptr %s, i64 %s, i64 %d)"
+              ptr len data n (element_size x.ty) in
+            release b (x.ty,dest);
+            copied
+      in
+      release b (y.ty,src);
+      result
   | Literal [] -> "zeroinitializer"
   | Literal elements ->
       (* A chain of insertvalue operations forces LLVM to repeatedly
@@ -319,7 +434,7 @@ let rec expression b expr =
         temp b "load %s, ptr %s" (llvm_type expr.ty) base)
   | Load v ->
       let value = load b v in
-      if v.ty = String then instr b "call void @gc_retain(ptr %s)" (data b value);
+      if managed v.ty then instr b "call void @gc_retain(ptr %s)" (owner b v.ty value);
       value
   | Unary (op, x) ->
       let operand = expression b x in
@@ -344,13 +459,45 @@ let rec expression b expr =
       let rhs = expression b y in
       (match x.ty with
        | Array _ -> compare_arrays b op x.ty lhs rhs
+       | SliceTy _ ->
+           let p = owner b x.ty lhs and q = owner b y.ty rhs in
+           let result = temp b "icmp %s ptr %s, %s" (predicate false op) p q in
+           release b (x.ty,lhs);
+           release b (y.ty,rhs);
+           result
        | _ -> binary b op x.ty lhs y.ty rhs)
   | Convert x ->
       let value = expression b x in
-      if x.ty = expr.ty then value
-      else if expr.ty = String then
-        temp b "call %%str @from_rune(i64 %s)" (cast_int b x.ty Uint64 value)
-      else cast_int b x.ty expr.ty value
+      (match x.ty, expr.ty with
+       | src, dst when src = dst -> value
+       | String, SliceTy (Uint8 | Int32) ->
+           let dst = scratch b expr.ty in
+           let ptr = data b value and len = length b value in
+           instr b "call void @gc_to_slice(ptr %s, ptr %s, i64 %s, i64 %d)"
+             dst ptr len (element_size expr.ty);
+           release b (x.ty,value);
+           temp b "load %%slice, ptr %s" dst
+       | SliceTy (Uint8 | Int32), String ->
+           let size = scratch b Int64 in
+           let ptr = slice_address b x.ty value "0" and len = slice_len b value in
+           let bytes = temp b "call ptr @gc_from_slice(ptr %s, i64 %s, i64 %d, ptr %s)"
+             ptr len (element_size x.ty) size in
+           release b (x.ty,value);
+           make_string b bytes (temp b "load i64, ptr %s" size)
+       | _, String ->
+           temp b "call %%str @from_rune(i64 %s)" (cast_int b x.ty Uint64 value)
+       | _ -> cast_int b x.ty expr.ty value)
+  | (Len ({ty=SliceTy _;_} as x) | Cap x) as op ->
+      let value = expression b x in
+      let n = match op with Cap _ -> capacity b value | _ -> slice_len b value in
+      release b (x.ty,value);
+      n
+  | Index (({ty=SliceTy elem;_} as x), n) ->
+      let value = expression b x in
+      let addr = checked_slice_address b x.ty value (evaluate_index b n) in
+      let item = temp b "load %s, ptr %s" (llvm_type elem) addr in
+      release b (x.ty,value);
+      item
   | Len ({ty=Array (n,_);_} as x) ->
       ignore (expression b x);
       string_of_int n
@@ -432,18 +579,28 @@ let output b printer args =
   let char c = instr b "call void @gc_print_char(i32 %d, i32 %d)" stream (Char.code c) in
   let rec print_value ty value =
     match ty with
-    | Array (n, elem) ->
-        let base = spill b ty value in
+    | Array _ | SliceTy _ ->
+        let elem, count, read = match ty with
+          | Array (n,elem) ->
+              let base = spill b ty value in
+              elem, string_of_int n, element b ty base
+          | _ ->
+              let elem = slice_element ty in
+              elem, slice_len b value, (fun i ->
+                let addr = slice_address b ty value i in
+                temp b "load %s, ptr %s" (llvm_type elem) addr)
+        in
         char '[';
-        array_loop b n (fun i ->
+        indexed_loop b count (fun i ->
           let between = fresh b "space" and item = fresh b "item" in
           branch b (temp b "icmp ne i64 %s, 0" i) between item;
           start b between;
           char ' ';
           jump b item;
           start b item;
-          print_value elem (element b ty base i));
-        char ']'
+          print_value elem (read i));
+        char ']';
+        release b (ty,value)
     | String ->
         let ptr = data b value and len = length b value in
         instr b "call void @gc_print_string(i32 %d, ptr %s, i64 %s)" stream ptr len;
@@ -490,6 +647,13 @@ let rec statements b slots targets stmts =
         let prepare = function
           | None -> release b
           | Some (Slot v) -> fun (_, value) -> drop_slot b v; store b v value
+          | Some (SliceElement (x,index)) ->
+              let slice = expression b x in
+              let i = evaluate_index b index in
+              fun value ->
+                let address = checked_slice_address b x.ty slice i in
+                instr b "store %s, ptr %s" (typed value) address;
+                release b (x.ty,slice)
           | Some (Element (v, index)) ->
               let i = evaluate_index b index in
               fun value ->
@@ -499,6 +663,21 @@ let rec statements b slots targets stmts =
         let writers = List.map prepare targets in
         let vs = values b rhs in
         List.iter2 (fun write v -> write v) writers vs
+    | Clear x ->
+        let value = expression b x in
+        let ptr = slice_address b x.ty value "0" and len = slice_len b value in
+        instr b "call void @gc_clear(ptr %s, i64 %s, i64 %d)" ptr len (element_size x.ty);
+        release b (x.ty,value)
+    | SliceUpdate (base, index, op, rhs) ->
+        let slice = expression b base in
+        let i = evaluate_index b index in
+        let y = expression b rhs in
+        let addr = checked_slice_address b base.ty slice i in
+        let elem = slice_element base.ty in
+        let x = temp b "load %s, ptr %s" (llvm_type elem) addr in
+        let updated = binary b op elem x rhs.ty y in
+        instr b "store %s %s, ptr %s" (llvm_type elem) updated addr;
+        release b (base.ty,slice)
     | Update (v, index, op, rhs) ->
         let i = evaluate_index b index in
         let y = expression b rhs in
@@ -601,7 +780,7 @@ let emit_function b fn =
   List.iteri (fun i v -> store b v (sprintf "%%a%d" i)) fn.params;
   (* A return may bypass any local declaration, so cleanup must be safe
      for all slots, even those that have not executed a Set yet. *)
-  List.iter (fun (v : var) -> if v.ty = String then store b v "zeroinitializer") fn.locals;
+  List.iter (fun (v : var) -> if managed v.ty then store b v "zeroinitializer") fn.locals;
   statements b slots { break_to = None; continue_to = None } fn.body;
   if not b.closed then (
     if fn.results = [] then return b slots []

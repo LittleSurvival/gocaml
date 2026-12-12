@@ -1,7 +1,7 @@
 type loc = Diagnostic.loc
 type 'a node = { at : loc; it : 'a }
 type ident = string node
-type typ = Named of ident | Array of expr * typ
+type typ = Named of ident | Array of expr * typ | SliceType of typ
 and expr = expr_kind node
 and expr_kind =
   | Int of Z.t
@@ -14,7 +14,11 @@ and expr_kind =
   | Selector of expr * ident
   | Index of expr * expr
   | Slice of expr * expr option * expr option
+  | FullSlice of expr * expr option * expr * expr
   | ArrayLit of expr option * typ * (expr option * expr) list
+  | SliceLit of typ * (expr option * expr) list
+  | TypeExpr of typ
+  | Spread of expr
   | NamedLit of ident * (expr option * expr) list
   | Paren of expr
 

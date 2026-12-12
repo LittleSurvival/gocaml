@@ -79,6 +79,27 @@ let () =
   (match statements "switch f()\n{ case a(): break }" with
    | [{it=Switch (Some {it=Expr _;_},None,[Some [_],[{it=Break;_}]]);_}] -> ()
    | _ -> failwith "switch semicolon insertion");
+  let f = parse "package p\nvar a []int\nfunc f(x,y []byte) []byte { return append(x,y...,) }" in
+  (match f.globals,f.funcs with
+   | [{annotation=Some (SliceType (Named {it="int";_}));_}],
+     [{params=[Some _,SliceType _;Some _,SliceType _];results=[None,SliceType _];
+       body=[{it=Return [{it=Call (_,[_;{it=Spread _;_}]);_}];_}];_}] -> ()
+   | _ -> failwith "slice types and variadic expansion");
+  (match statements "return make([]int,2,3), []int{2: 1,3}, a[:2:3], a[1:2:3]" with
+   | [{it=Return [{it=Call (_,[{it=TypeExpr (SliceType _);_};_;_]);_};
+                  {it=SliceLit (_,[Some _,_; None,_]);_};
+                  {it=FullSlice (_,None,_,_);_};{it=FullSlice (_,Some _,_,_);_}];_}] -> ()
+   | _ -> failwith "slice composite literals and full slices");
+  (match statements "if a := []int{1,2}; a != nil { f(a[0:1:2]...) }" with
+   | [{it=If (Some {it=Assign (_,":=",[{it=SliceLit (_,[_;_]);_}]);_},
+              {it=Binary ("!=",_,{it=Name "nil";_});_},
+              [{it=Expr {it=Call (_,[{it=Spread {it=FullSlice _;_};_}]);_};_}],[]);_}] -> ()
+   | _ -> failwith "literal in if init and variadic slice expansion");
+  (match statements "return make(T,3), append(x, y...), ([]byte)(s)" with
+   | [{it=Return [{it=Call ({it=Name "make";_},[{it=Name "T";_};_]);_};
+                  {it=Call ({it=Name "append";_},[_;{it=Spread _;_}]);_};
+                  {it=Call ({it=Paren {it=TypeExpr (SliceType _);_};_},[_]);_}];_}] -> ()
+   | _ -> failwith "preserve names for shadowable builtins and conversions");
   (match statements "return s[:], s[a:], s[:b], s[a:b][c]" with
    | [{it=Return [{it=Slice (_,None,None);_};{it=Slice (_,Some _,None);_};
                   {it=Slice (_,None,Some _);_};{it=Index ({it=Slice (_,Some _,Some _);_},_);_}];_}] -> ()
@@ -90,6 +111,9 @@ let () =
       "for range 10 {}; for i := range n {}; for i,k = range s {}";
       "for {}; for ;; {}; for ; b; {}; for ok && ready() {}";
       "switch {}; switch true {}; switch ; {}; switch f(); {}";
+      "x := []byte(s); y := ([]byte)(s); copy(x,y); append(x,s...); clear(x)";
+      "type S []int; s:=S{}; s = append(s,1,2); x:=make(S,5)";
+      "a := [2]int(s); _ = [2]int{1,2}";
       "if test(A{}) { x:=A{} }; for range (A{}) {}; if a[A{}[0]] == y {}";
       "for ; b; x = z { t := A{1} }; switch x {case A{1}: break}";
       "switch {case a,b: switch x {default:}; case c:; default:}";
@@ -99,6 +123,21 @@ let () =
       "return /*\n*/ foo()"];
   expect_error ~pos:(2,11) "package p\nvar 漢 = @";
   expect_error ~pos:(2,4) "package p\n// \xff";
+  List.iter (fun directive ->
+    expect_error ~pos:(2,3) ("package p\n//go:" ^ directive ^ "\nfunc f() {}"))
+    [ "embed x.txt"; "embed"; "cgo_ldflag"; "cgo_import_dynamic x y";
+      "cgo_export_static f"; "linkname f q.f"; "nowritebarrier";
+      "nowritebarrierrec"; "yeswritebarrierrec"; "systemstack"; "noescape";
+      "uintptrkeepalive"; "uintptrescapes"; "wasmimport m f"; "nosplit" ];
+  expect_error ~pos:(2,5) "package p\n  //go:embed a\nvar x string";
+  expect_error ~pos:(2,3) "package p\n//go:noinline\nvar x int";
+  expect_error ~pos:(2,3) "package p\n//go:build linux\nfunc f() {}";
+  expect_error "package p //go:noinline\nfunc f() {}";
+  ignore (parse "//go:build !linux\n\npackage p\n//go:noinline\n//go:registerparams\nfunc f() {}");
+  ignore (parse "package p\n//go:generate tool\n// go:linkname\n/*go:embed x*/\nvar s = \"//go:embed file\"");
+  List.iter (fun (column,src) -> expect_error ~pos:(2,column) ("package p\nvar x = " ^ src))
+    [13,"y[1::2]"; 15,"y[1:2:]"; 23,"append(a,b...,c)";
+     16,"make([],2)"; 17,"[]int{1:}"; 17,"[]int{0,,1}"];
   List.iter expect_error
     [ "package p;;"; "package p\nvar x int\nimport \"fmt\"";
       "package p; func g(x int, int){}"; "package p; func f() (int, x bool, y) {}";
@@ -121,14 +160,17 @@ let () =
       "package p\nfunc f() { switch {case x: f() case y:} }";
       "package p\nfunc f() { switch {x++} }";
       "package p\nfunc f() { switch x = 1 {} }";
-      "package p\nvar a [...]int"; "package p\nvar a []int";
+      "package p\nvar a [...]int"; "package p\nvar a []";
       "package p\nvar a = [1]int{1\n}"; "package p\nvar a = [1]int{0:}";
       "package p\nvar a = [2]int{,,}"; "package p\nvar a = [2]{}";
       "package p\nvar a = [2]int{1 2}"; "package p\nvar a = [2]int";
       "package p\ntype X"; "package p\ntype X ="; "package p\ntype (A=B B=int)";
       "package p\nfunc f(){if x == A{} {}}"; "package p\nfunc f(){for range A{} {}}";
       "package p\nvar x = s[]"; "package p\nvar x = s[a,b]";
-      "package p\nvar x = s[::b]"; "package p\nvar x = s[a:b:c]";
+      "package p\nvar x = s[::b]"; "package p\nvar x = s[a:b:]";
+      "package p\nvar x = s[a:b:c:d]"; "package p\nvar x = []int{a:}";
+      "package p\nvar x = append(a,b...,c)"; "package p\nvar x = append(...a)";
+      "package p\nvar x = append(a,b......)"; "package p\nvar x = make([],1)";
       "package p\n/*"; "package p //\x00"; "package p\n// \xef\xbb\xbf" ];
   List.iter (fun literal -> expect_error ("package p\nvar x = " ^ literal))
     [ "0b"; "0b2"; "0O8"; "0X_"; "0x_1_"; "08"; "0__1"; "0_x1"; "1__2"; "123_";
@@ -145,6 +187,7 @@ let () =
   assert (lines "package p\nfunc f(){\nx := ;\nvar y = \"unterminated" = [3;4]);
   assert (lines "package p\nvar x = //\xff" = [2]);
   assert (lines "package p\nvar x = 1\n}\nvar y = 0b2" = [3;4]);
+  assert (lines "package p\nfunc f(){\nx := []int{1:}\ny := v[1:2:]\nz := append(a,b...,c)\n}" = [3;4;5]);
   let repeated = String.concat "" (List.init 5000 (fun _ -> "x := ;\n")) in
   assert (List.length (lines ("package p\nfunc f(){\n" ^ repeated ^ "}")) = 10);
   let expression text = "package p\nvar x = " ^ text in

@@ -26,14 +26,14 @@ let declare c (b:Ast.binding) =
 let destination ?(read=false) c e =
   match (strip e).it with
   | Index (base,index) ->
-      let v = Option.get (target ~read:true c base) in
-      (match I.underlying v.ty with
-       | I.Array (_,ty) ->
-           let indexed = T.index e.at (T.runtime (load v)) (expression c index) in
-           (match indexed.form with
-            | T.Runtime {op=I.Index(_,i);_} -> Some (I.Element(v,i),ty)
-            | _ -> assert false)
-       | _ -> error e.at "cannot assign to indexed value")
+      let indexed = T.index e.at (expression c base) (expression c index) in
+      (match indexed.form with
+       | T.Runtime {op=I.Index(x,i);ty} ->
+           (match I.underlying x.ty, x.op with
+            | I.Array _,I.Load v -> Some (I.Element(v,i),ty)
+            | I.SliceTy _,_ -> Some (I.SliceElement(x,i),ty)
+            | _ -> error e.at "cannot assign to indexed value")
+       | _ -> assert false)
   | _ -> Option.map (fun v -> I.Slot v,v.I.ty) (target ~read c e)
 
 let assign c at left short values =
@@ -57,16 +57,19 @@ let assign c at left short values =
   I.Assign(List.map (Option.map fst) vars,coerce at types values)
 
 let update c e op rhs =
+  let operand x index ty =
+    let lhs = {I.ty; op=I.Index(x,index)} in
+    let value = T.binary e.at op (T.runtime lhs) rhs in
+    match (T.assign e.at ty value).op with
+    | I.Binary(_,_,y) -> y
+    | _ -> assert false in
   match Option.get (destination ~read:true c e) with
   | I.Slot v,ty ->
       let value = T.binary e.at op (Term.runtime (load v)) rhs in
       I.Set([Some v],I.Values [T.assign e.at ty value])
   | I.Element(v,index),ty ->
-      let lhs = {I.ty; op=I.Index(load v,index)} in
-      let value = T.binary e.at op (T.runtime lhs) rhs in
-      match (T.assign e.at ty value).op with
-      | I.Binary(_,_,y) -> I.Update(v,index,op,y)
-      | _ -> assert false
+      I.Update(v,index,op,operand (load v) index ty)
+  | I.SliceElement(x,index),ty -> I.SliceUpdate(x,index,op,operand x index ty)
 
 let set var value = I.Set([Some var],I.Values [value])
 let condition c e =
@@ -148,7 +151,8 @@ and range c at left op e body =
   let limit = expression c e in
   let string = I.underlying limit.kind = I.String in
   let array = match I.underlying limit.kind with I.Array (_,t) -> Some t | _ -> None in
-  let indexed = string || array<>None in
+  let slice = T.slice_type limit.kind in
+  let indexed = string || slice || array<>None in
   if not (indexed || I.integer limit.kind) then error at "cannot range over %s" (T.name limit.kind);
   let ty = match left,op with
     | [dst],"=" when limit.untyped && not indexed ->
@@ -164,7 +168,7 @@ and range c at left op e body =
   let init = if omit then [] else [set bound source] in
   let last = match I.underlying ty with
     | I.Array(n,_) -> T.plain I.Int (I.Number (Z.of_int n))
-    | I.String -> {I.ty=I.Int; op=I.Len x}
+    | I.String | I.SliceTy _ -> {I.ty=I.Int; op=I.Len x}
     | _ -> x in
   let test = {I.ty=I.Bool; op=I.Binary("<",i,last)} in
   let step = if string then {I.ty=I.Int; op=I.DecodeWidth(x,i)}
@@ -177,6 +181,7 @@ and range c at left op e body =
         let ty = Option.get array in
         [i; if omit then T.zero ty else {I.ty; op=I.Index(x,i)}]
     | [_;_] when string -> [i; {I.ty=I.Int32; op=I.Decode(x,i)}]
+    | [_;_] when slice -> [i; {I.ty=T.element_type at ty; op=I.Index(x,i)}]
     | _ -> error at "too many range variables" in
   let prefix = if left=[] then [] else
     [assign c at left (op=":=") (Singles (List.map T.runtime values))] in
@@ -191,7 +196,10 @@ and switch c at init tag arms =
   let slot = local c tag.ty in
   let constants = Hashtbl.create 16 in
   let equal e =
-    let value = T.assign e.at tag.ty (expression c e) in
+    let candidate = expression c e in
+    if T.slice_type tag.ty && candidate.kind<>I.UntypedNil then
+      error e.at "slice may only be compared to nil";
+    let value = T.assign e.at tag.ty candidate in
     (match value.op with
      | I.Const v when I.underlying tag.ty <> I.Bool ->
          if Hashtbl.mem constants v then error e.at "duplicate case";

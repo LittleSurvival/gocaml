@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import sys
 from tempfile import TemporaryDirectory
 import urllib.request
@@ -43,15 +42,11 @@ def fetch(name, offline):
 def exercise(name, archive, compiler, work):
     # Allow --fetch-only on Windows. Execution is Linux/amd64.
     from runner import ENV, Result, run
-    env = {k: ENV[k] for k in ("LC_ALL", "GOENV", "GOFLAGS", "GOWORK", "GOTOOLCHAIN",
+    env = {k: ENV[k] for k in ("PATH", "LC_ALL", "GOENV", "GOFLAGS", "GOWORK", "GOTOOLCHAIN",
                               "CGO_ENABLED", "GOPROXY", "GOMAXPROCS", "GOOS", "GOARCH", "GOAMD64")}
     home = work / "home"
     home.mkdir()
-    go = shutil.which("go")
-    if not go:
-        raise FileNotFoundError("go is missing from PATH")
-    env.update(PATH=f"{Path(go).absolute().parent}:/usr/local/bin:/usr/bin:/bin", HOME=str(home), USER="compiler",
-               GOCACHE=str(Path.home() / ".cache" / "go-build"))
+    env.update(HOME=str(home), USER="compiler", GOCACHE=str(Path.home() / ".cache" / "go-build"))
 
     if name == "goawk":
         with zipfile.ZipFile(archive) as z:
