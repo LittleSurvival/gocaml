@@ -29,17 +29,18 @@ and expr_kind =
   | NamedLit of ident * (expr option * expr) list
   | StructLit of typ * (expr option * expr) list
   | MapLit of typ * (expr option * expr) list
+  | FuncLit of func
   | Paren of expr
 
-type alias = ident * bool * typ (* true for = aliases, false for defined types *)
+and alias = ident * bool * typ (* true for = aliases, false for defined types *)
 
-type binding = {
+and binding = {
   names : ident list;
   annotation : typ option;
   values : expr list;
   iota : int option; (* Some for a const spec including a repeated initializer *)
 }
-type stmt = stmt_kind node
+and stmt = stmt_kind node
 and stmt_kind =
   | Decl of binding list
   | TypeAlias of alias list
@@ -58,8 +59,8 @@ and stmt_kind =
   | Continue of ident option
   | Empty
 
-type param = ident option * typ
-type func = {
+and param = ident option * typ
+and func = {
   name : ident;
   receiver : param option;
   params : param list;

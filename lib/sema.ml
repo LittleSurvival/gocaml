@@ -103,6 +103,19 @@ let compile_function c fn sg =
   { I.name=sg.symbol; params; results=sg.outputs; locals=List.rev !(c.locals);
     body=setup @ body }, !(c.deps)
 
+(* A non-capturing literal is a private ordinary function. Resolve it in
+   the lexical scopes at the declaration point. Outer stack slots cannot
+   be accessed until closure environments have an ownership model. *)
+let literal c fn =
+  let types = List.map (fun (_,t) -> Expression.declared_type c t) in
+  incr c.serial;
+  let sg = {symbol="$literal"^string_of_int !(c.serial);
+            inputs=types fn.params; outputs=types fn.results} in
+  let f,deps = compile_function {c with outer=c.scopes; iota=None} fn sg in
+  c.bridges := f :: !(c.bridges);
+  c.deps := deps @ !(c.deps);
+  sg
+
 let compile ~executable files =
   let top = (List.hd files).package in
   if executable && top.it <> "main" then error top.at "executable requires package main";
@@ -120,7 +133,7 @@ let compile ~executable files =
       if id.it="init" then error id.at "cannot import package as init";
       if id.it="_" && path.it<>"fmt" then blank_imports := true;
       define ~check_use:true imports id (lazy (Import path.it))) file.imports;
-    let c = {serial; methods; bridges; scopes=[imports;package]; locals=init_locals; deps=ref [];
+    let c = {serial; literal; outer=[]; methods; bridges; scopes=[imports;package]; locals=init_locals; deps=ref [];
              iota=None; results=[]; named=[]; controls=[];
              labels=Hashtbl.create 0; breaks=Hashtbl.create 0;
              panics=Hashtbl.create 8} in
@@ -165,7 +178,8 @@ let compile ~executable files =
   let setup = order initializers deps in
   let globals = List.concat_map (fun a -> a.vars) initializers in
   let funcs = if top.it <> "main" then funcs else
-    let imports = if not !blank_imports && !bridges=[] then [] else (
+    let uses_library = List.exists (fun f -> match f.I.body with [I.Bridge _] -> true | _ -> false) !bridges in
+    let imports = if not !blank_imports && not uses_library then [] else (
       bridges := {I.name="$stdinit"; params=[];results=[];locals=[];body=[I.Bridge "P:"]} :: !bridges;
       [I.Invoke("$stdinit",[],[])]) in
     let body = imports @ setup @ List.rev !inits @ [I.Invoke("$main",[],[])] in

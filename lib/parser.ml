@@ -94,6 +94,52 @@ let precedence = function
 
 type extent = Fixed of expr | Inferred | Unsized
 
+type simple = Ordinary of stmt | RangeClause of expr list * string * expr
+
+let starts_type p =
+  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct" | "map" | "*") -> true | _ -> false
+
+let condition = function
+  | {it=Expr e; _} -> e
+  | s -> error s.at "expected a condition, found a statement"
+
+let group p spec =
+  if not (eat p "(") then [spec 0 None]
+  else
+    let rec loop n items =
+      if eat p ")" then List.rev items
+      else (
+        let previous = match items with [] -> None | v::_ -> Some v in
+        let v = spec n previous in
+        if not (is p ")") then need p ";";
+        loop (n+1) (v::items)
+      )
+    in
+    loop 0 []
+
+(* Resume after the next separator at the original block depth. A closing
+   brace or case marker belongs to the enclosing production. Every path
+   either consumes input or leaves a token that terminates the caller. *)
+let recover p ~in_switch parse_one =
+  let depth = p.depth and literals = p.named_literals and braces = p.braces in
+  let rec sync () =
+    match p.token.it with
+    | Eof -> ()
+    | Symbol ";" when p.braces <= braces -> bump p
+    | Symbol "}" when braces > 0 && p.braces <= braces -> ()
+    | Symbol ("case" | "default") when in_switch && p.braces = braces -> ()
+    | _ -> bump p; sync ()
+  in
+  match parse_one () with
+  | result -> Some result
+  | exception Error (at,msg) ->
+      if List.length p.errors >= 9 then raise (Abort (at,msg));
+      p.errors <- (at,msg)::p.errors;
+      p.depth <- depth;
+      p.named_literals <- literals;
+      sync ();
+      None
+
 let rec expression p = nested p (binary 1)
 and inner_expression p = with_literals true p expression
 and elements p =
@@ -159,7 +205,9 @@ and atom p =
         if is p "{" then MapLit (typ,elements p)
         else if is p "(" || is p ")" || is p "," then TypeExpr typ
         else unexpected p "map literal or type conversion"
-    | Symbol "func" -> error at "function literals are not supported"
+    | Symbol "func" ->
+        bump p;
+        FuncLit (function_body p {at;it="func"} None)
     | _ -> unexpected p "expression"
   in
   {at; it}
@@ -259,15 +307,12 @@ and parse_type p =
     let first = ident p in
     if eat p "." then Qualified (first,ident p) else Named first
 
-let expressions p = nonempty_list p expression
-
-let starts_type p =
-  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct" | "map" | "*") -> true | _ -> false
+and expressions p = nonempty_list p expression
 
 (* After the first bare identifier, a comma may separate parameter names
    or unnamed types. An explicitly named parameter resolves this for the
    entire list. Distribute its type to preceding names from right to left. *)
-let parameters p =
+and parameters p =
   let param p =
     if is p "..." then error (here p) "variadic parameters are not supported";
     match p.token.it with
@@ -303,28 +348,14 @@ let parameters p =
   in
   resolve None [] (List.rev items)
 
-let group p spec =
-  if not (eat p "(") then [spec 0 None]
-  else
-    let rec loop n items =
-      if eat p ")" then List.rev items
-      else (
-        let previous = match items with [] -> None | v::_ -> Some v in
-        let v = spec n previous in
-        if not (is p ")") then need p ";";
-        loop (n+1) (v::items)
-      )
-    in
-    loop 0 []
-
-let aliases p =
+and aliases p =
   need p "type";
   group p (fun _ _ ->
     let name = ident p in
     let alias = eat p "=" in
     name, alias, parse_type p)
 
-let declarations p =
+and declarations p =
   let const = eat p "const" in
   if not const then need p "var";
   group p (fun index previous ->
@@ -341,9 +372,7 @@ let declarations p =
       | true, _, _ -> unexpected p "constant initializer"
       | _ -> unexpected p "type or initializer")
 
-type simple = Ordinary of stmt | RangeClause of expr list * string * expr
-
-let simple ~allow_range p =
+and simple ~allow_range p =
   let at = here p in
   let ordinary it = Ordinary {at;it} in
   if allow_range && eat p "range" then RangeClause ([], "", expression p)
@@ -369,16 +398,12 @@ let simple ~allow_range p =
     | _, [x] -> ordinary (Expr x)
     | _ -> unexpected p "assignment"
 
-let simple_stmt p =
+and simple_stmt p =
   match simple ~allow_range:false p with
   | Ordinary s -> s
   | RangeClause _ -> error (here p) "'range' requires a for statement"
 
-let condition = function
-  | {it=Expr e; _} -> e
-  | s -> error s.at "expected a condition, found a statement"
-
-let header p = with_literals false p (fun p ->
+and header p = with_literals false p (fun p ->
   let value () = if is p "{" then None else Some (expression p) in
   if is p "{" then None, None
   else if eat p ";" then None, value ()
@@ -386,30 +411,7 @@ let header p = with_literals false p (fun p ->
     let s = simple_stmt p in
     if eat p ";" then Some s, value () else None, Some (condition s))
 
-(* Resume after the next separator at the original block depth. A closing
-   brace or case marker belongs to the enclosing production. Every path
-   either consumes input or leaves a token that terminates the caller. *)
-let recover p ~in_switch parse_one =
-  let depth = p.depth and literals = p.named_literals and braces = p.braces in
-  let rec sync () =
-    match p.token.it with
-    | Eof -> ()
-    | Symbol ";" when p.braces <= braces -> bump p
-    | Symbol "}" when braces > 0 && p.braces <= braces -> ()
-    | Symbol ("case" | "default") when in_switch && p.braces = braces -> ()
-    | _ -> bump p; sync ()
-  in
-  match parse_one () with
-  | result -> Some result
-  | exception Error (at,msg) ->
-      if List.length p.errors >= 9 then raise (Abort (at,msg));
-      p.errors <- (at,msg)::p.errors;
-      p.depth <- depth;
-      p.named_literals <- literals;
-      sync ();
-      None
-
-let rec statement_list ~in_switch p =
+and statement_list ~in_switch p =
   let rec loop acc =
     if is p "}" || (in_switch && (is p "case" || is p "default")) then List.rev acc
     else if p.token.it = Eof then unexpected p "'}'"
@@ -513,6 +515,16 @@ and for_header p =
         let cond = condition s in
         fun body -> For (None,Some cond,None,body)
 
+and function_body p name receiver =
+  let params = parameters p in
+  let results =
+    if is p "(" then parameters p
+    else if starts_type p then [None,parse_type p]
+    else []
+  in
+  let body = with_literals true p block in
+  {name;receiver;params;results;body}
+
 let function_decl p =
   need p "func";
   let receiver =
@@ -525,14 +537,7 @@ let function_decl p =
   in
   let name = ident p in
   if is p "[" then error (here p) "type parameters are not supported";
-  let params = parameters p in
-  let results =
-    if is p "(" then parameters p
-    else if starts_type p then [None,parse_type p]
-    else []
-  in
-  let body = block p in
-  {name;receiver;params;results;body}
+  function_body p name receiver
 
 let import_decl p =
   need p "import";

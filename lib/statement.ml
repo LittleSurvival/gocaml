@@ -155,6 +155,11 @@ and statement ?label c s =
   | TypeAlias aliases ->
       List.iter (fun a -> ignore (Lazy.force (alias c (current c) a))) aliases; []
   | Expr e -> [invoke c e]
+  | Assign ([lhs],":=",[{it=FuncLit fn;_}]) ->
+      let id = identifier lhs in
+      if id.it="_" then error at "no new variables in short declaration";
+      let sg = c.literal c fn in
+      define ~check_use:true (current c) id (lazy (Function sg)); []
   | Inc (e,op) -> [update c e (if op="++" then "+" else "-") (Term.num Z.one)]
   | Assign ([{it=Index (base,index);_} as lhs],"=",[rhs]) ->
       let x = expression c base in

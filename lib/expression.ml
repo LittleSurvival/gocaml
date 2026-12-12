@@ -93,6 +93,7 @@ let rec expression c e =
   | Rune n -> T.raw I.Int32 (I.Number (Z.of_int n))
   | String s -> T.raw I.String (I.Bytes s)
   | Name name -> lookup c at name
+  | FuncLit _ -> error at "function literal requires a direct call, short declaration or supported callback"
   | StructLit (typ,items) -> record_literal c at (declared_type c typ) items
   | MapLit (typ,items) ->
       let ty = declared_type c typ in
@@ -379,6 +380,7 @@ and call ?(statement=false) c fn args =
     | [e] when (match (strip e).it with Call _ -> true | _ -> false) -> group c args
     | _ -> Singles (List.map (fun e ->
         match (strip e).it with
+        | FuncLit fn -> Callback.named c e.at key (c.literal c fn)
         | Name name ->
             (match resolve c e.at name with
              | Some (Function f) -> Callback.named c e.at key f
@@ -397,6 +399,9 @@ and call ?(statement=false) c fn args =
     then foreign (if p=I.FmtPrint then "fmt.Print" else "fmt.Println") g
     else Effect (I.Output(p,unpack c at (kinds g) g)) in
   match (strip fn).it with
+  | FuncLit fn ->
+      let sg = c.literal c fn in
+      Apply(sg,unpack c at sg.inputs (group c args))
   | Index ({it=Selector (base,id);_},arg) when id.it="TypeFor" && Foreign.selector c base=Some "reflect" ->
       let ty = match (strip arg).it with
         | Name n -> named_type c {it=n;at=arg.at}

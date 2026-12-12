@@ -42,6 +42,21 @@ let () =
       {receiver=Some (Some {it="_";_},Named {it="T";_});params=[None,_;None,_];_};
       {receiver=None;params=[Some _,_];body=[{it=Expr {it=Call ({it=Selector _;_},[_]);_};_}];_}] -> ()
    | _ -> failwith "value receivers are independent of ordinary parameters");
+  (match statements "show := func(s, sep string) {\n a,b,ok := strings.Cut(s,sep)\n fmt.Println(a,b,ok)\n}\nshow(s,t)" with
+   | [{it=Assign (_,":=",[{at;it=FuncLit fn}]);_};{it=Expr {it=Call _;_};_}] ->
+       assert (fn.name.at=at && at.line=3 && at.column=9 && fn.receiver=None);
+       assert (List.length fn.params=2 && fn.results=[] && List.length fn.body=2)
+   | _ -> failwith "function literal assigned to a local name");
+  (match statements "a,b := func(x int) (q,r int) {return x/2,x%2}(7)" with
+   | [{it=Assign ([_;_],":=",[{it=Call ({it=FuncLit
+        {receiver=None;params=[Some _,_];results=[Some _,_;Some _,_];_};_},[_]);_}]);_}] -> ()
+   | _ -> failwith "immediately invoked function literal with named results");
+  (match statements "if func() bool { x:=&bytes.Buffer{}; return x!=nil }() {}" with
+   | [{it=If (_, {it=Call ({it=FuncLit {body=[
+       {it=Assign (_,_,[{it=Unary ("&",{it=StructLit (Qualified _,[]);_});_}]);_};_];_};_},[]);_},_,_);_}] -> ()
+   | _ -> failwith "literal bodies in control headers restore composite literal parsing");
+  ignore (statements "sort.Search(10, func(i int) bool { return i>=5 })");
+  ignore (statements "func(){f:=func(int) int {return 0}; f(1)}()");
   let method_decl receiver = "package p\nfunc (" ^ receiver ^ ") M() {}" in
   List.iter (fun receiver -> expect_error (method_decl receiver))
     [ ""; "x,y T"; "x T,y U"; "T,U"; "x ...T"; "...T"; "x T\n"; "x T,," ];
@@ -268,6 +283,10 @@ let () =
       "package p\nvar m = make(map[int)"; "package p\nvar m = map[int]int{1:2 3:4}";
       "package p\nvar m map[p.]int"; "package p\nvar m map[p.Key]q.";
       "package p\nvar d time\n.Duration"; "package p\nvar d time..Duration";
+      "package p\nvar f = func()"; "package p\nvar f = func() int";
+      "package p\nvar f = func(x int,bool){}"; "package p\nvar f = func()\n{}";
+      "package p\nvar f = func f() {}"; "package p\nvar f = func[T any](v T){}";
+      "package p\nvar f = func() { x := }";
       "package p\nfunc f(a p.T, q.V) {}"; "package p\nfunc f() p.T.U {}";
       "package p\nvar m = map[int]float64{1:0x.8}"; "package p\nvar m=map[int]int{1:2\n}";
       "package p\nvar a = [1]int{1\n}"; "package p\nvar a = [1]int{0:}";
@@ -300,6 +319,7 @@ let () =
   in
   assert (lines "package p\nfunc f(){\nx := ;\ny := ;\n}\nvar z = ;" = [3;4;6]);
   assert (lines "package p\nfunc f(){\nm:=map[int]int{1:};\nvar x p.;\ny:=;\n}" = [3;4;5]);
+  assert (lines "package p\nvar f=func(){\nx:=;\ny:=;\n}\nvar z=;" = [3;4;6]);
   assert (lines "package p\nfunc () A() {}\nfunc (a *T) B() {}\nfunc (x T) C(){ x:=; }" = [2;3;4]);
   assert (lines "package p\nfunc f(){\nL: x := ;\nbreak 2;\nM: goto L;\n}" = [3;4;5]);
   assert (lines "package p\nfunc f(){\nswitch {case 1: L: case 2: x:=;}\ny:=;\n}" = [3;3;4]);

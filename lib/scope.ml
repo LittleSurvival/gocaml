@@ -15,6 +15,8 @@ type dependency = Global of int | Calls of string
 type control = { label : string option; start : loc; loop : bool }
 type context = {
   serial : int ref;
+  literal : context -> Ast.func -> signature;
+  outer : scope list;
   bridges : I.func list ref;
   methods : (int * string, signature Lazy.t) Hashtbl.t;
   scopes : scope list;
@@ -56,6 +58,9 @@ let resolve ?(read=true) c at name =
       let value = try Lazy.force e.binding with Lazy.Undefined ->
         error at "initialization cycle involving %s" name in
       (match value with
+       | Variable {global=false;_} when List.exists (fun scope ->
+           match Hashtbl.find_opt scope name with Some outer -> outer==e | None -> false) c.outer ->
+           error at "capturing local variable %s in a function literal is unsupported" name
        | Variable {global=true; id; _} -> c.deps := Global id :: !(c.deps)
        | Function f -> c.deps := Calls f.symbol :: !(c.deps)
        | _ -> ());

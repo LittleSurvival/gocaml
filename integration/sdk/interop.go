@@ -9,6 +9,7 @@ import (
 	"image"
 	"os"
 	"path"
+	"sort"
 	"strings"
 )
 
@@ -38,4 +39,7 @@ func main() {
 	fmt.Println(strings.Join(extra, "|"), os.Args[1])
 	var x any = 17
 	fmt.Println(x, 0.1+0.2, 0x1.8p+2)
+	println(sort.Search(10, func(i int) bool { return i > 4 }))
+	twice := func(n int) int { return n * 2 }
+	println(twice(21), func(v int) int { return v - 1 }(5))
 }
