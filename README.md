@@ -9,6 +9,7 @@
 <p><b>An ahead-of-time Go 1.22 compiler written in OCaml, producing native Linux x86-64 executables</b></p>
 
 <p>
+    <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
     <img src="https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22">
     <img src="https://img.shields.io/badge/OCaml-4.14-EC6813?style=flat-square&logo=ocaml&logoColor=white" alt="OCaml 4.14">
     <img src="https://img.shields.io/badge/LLVM-18-262D3A?style=flat-square&logo=llvm&logoColor=white" alt="LLVM 18">

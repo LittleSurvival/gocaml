@@ -9,6 +9,7 @@
 <p><b>以 OCaml 撰寫的 Go 1.22 AOT 編譯器，產生 Linux x86-64 原生執行檔</b></p>
 
 <p>
+    <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
     <img src="https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22">
     <img src="https://img.shields.io/badge/OCaml-4.14-EC6813?style=flat-square&logo=ocaml&logoColor=white" alt="OCaml 4.14">
     <img src="https://img.shields.io/badge/LLVM-18-262D3A?style=flat-square&logo=llvm&logoColor=white" alt="LLVM 18">
