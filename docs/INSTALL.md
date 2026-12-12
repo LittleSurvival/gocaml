@@ -11,7 +11,9 @@ Windows x64 產生原生 PE32+ 執行檔。Linux x86-64 和 WSL Ubuntu 產生 EL
 .\build.cmd install
 ```
 
-首次 `setup` 會下載並核對 [opam 2.6.1](https://github.com/ocaml/opam/releases/tag/2.6.1)、[Go 1.22.12](https://go.dev/dl/#go1.22.12) 和 [WinLibs GCC 14.2.0 與 LLVM 19.1.7](https://github.com/brechtsanders/winlibs_mingw/releases/tag/14.2.0posix-12.0.0-ucrt-r3) 的 SHA-256，再由 opam 建置 OCaml 5.3.0、Dune、Zarith 和 Uucp。請預留數 GB 空間和下載時間。opam 的私有 Cygwin 環境只在建置時使用。工具目錄含空格時，opam 會將套件檔案重新導向磁碟機根目錄下的 `opamroot` 子目錄。可設定不含空格的 `GOCAML_TOOLCHAINS` 絕對路徑，自行選擇工具存放位置。
+首次 `setup` 會下載並核對 [opam 2.6.1](https://github.com/ocaml/opam/releases/tag/2.6.1)、[Go 1.22.12](https://go.dev/dl/#go1.22.12) 和 [WinLibs GCC 14.2.0 與 LLVM 19.1.7](https://github.com/brechtsanders/winlibs_mingw/releases/tag/14.2.0posix-12.0.0-ucrt-r3) 的 SHA-256，再由 opam 建置 OCaml 5.3.0、Dune、Zarith 和 Uucp。請預留數 GB 磁碟空間與下載時間。
+
+opam 的私有 Cygwin 環境只在建置時使用。若工具目錄含空格，opam 會將套件檔案重新導向磁碟機根目錄下的 `opamroot` 子目錄；可設定不含空格的 `GOCAML_TOOLCHAINS` 絕對路徑，自行選擇工具存放位置。
 
 `install` 會建置編譯器及 SDK，然後將安裝目錄的 `bin` 加入使用者 PATH。重新開啟終端機後即可從任意目錄呼叫。若之前設定過同名 WSL 函式，請先用 `Get-Command gocaml -All` 確認命令來源，必要時移除自己在 `$PROFILE` 裡的舊函式。
 
@@ -26,7 +28,7 @@ gocaml -O2 -o words.exe .\examples\stdlib.go
 | 範圍 | 安裝或更新 | 移除 | 安裝根目錄 |
 | --- | --- | --- | --- |
 | 目前帳號 | `.\build.cmd install` | `.\build.cmd uninstall` | `%LOCALAPPDATA%\Programs\gocaml` |
-| 所有帳號 | `.\build.cmd install-system` | `.\build.cmd uninstall-system` | `%ProgramFiles%\gocaml` |
+| 所有帳號 | 依下方兩階段步驟建置與安裝 | `.\build.cmd uninstall-system`（系統管理員） | `%ProgramFiles%\gocaml` |
 | 自訂目錄，保留原 PATH | `.\build.cmd install --prefix D:\Tools\gocaml` | `.\build.cmd uninstall --prefix D:\Tools\gocaml` | `D:\Tools\gocaml` |
 
 供所有帳號使用時，先以一般帳號執行 `.\build.cmd setup` 和 `.\build.cmd`。接著在同一個專案目錄以系統管理員開啟 PowerShell，執行以下兩行。若系統 PATH 已有相容的 WinLibs，可省略第一行。
@@ -65,11 +67,11 @@ sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \
     libuucp-ocaml-dev llvm clang gcc libc6-dev make curl ca-certificates
 ```
 
-建置 SDK 需要 Linux 版 [Go 1.22.12](verification/TESTING.md)。Makefile 優先使用 `~/sdk/go1.22.12/bin/go`，也可以在目前 shell 的 `PATH` 準備這個版本。安裝後編譯 Go 程式需要 LLVM 18 的 `opt`、`llc`、`clang` 和系統連結器，無須保留 Go、OCaml 或專案目錄。
+建置 SDK 需要 Linux 版 [Go 1.22.12](verification/TESTING.md#linux-x86-64)。Makefile 優先使用 `~/sdk/go1.22.12/bin/go`，也可以在目前 shell 的 `PATH` 準備這個版本。安裝後編譯 Go 程式需要 LLVM 18 的 `opt`、`llc`、`clang` 和系統連結器，無須保留 Go、OCaml 或專案目錄。
 
 ### 選擇安裝範圍
 
-| 使用者 | 建置並安裝或更新 | 移除 | 命令位置 |
+| 範圍 | 建置並安裝或更新 | 移除 | 命令位置 |
 | --- | --- | --- | --- |
 | 同一台 Linux 或同一個 WSL 發行版的所有帳號 | `make install-system` | `make uninstall-system` | `/usr/local/bin/gocaml` |
 | 目前帳號 | `make install` | `make uninstall` | `~/.local/bin/gocaml` |

@@ -80,9 +80,10 @@ container/heap 以具名切片 H 實作 heap.Interface。固定長度的 Init �
 
 testing/slogtest 使用 JSONHandler 和 io.Discard。傳入的 results 函式遞增全域計數，再回傳 nil。測試比較回呼次數、錯誤是否非空及完整錯誤訊息，涵蓋 TestHandler 的結果數不符路徑。沒有驗證紀錄內容或自訂 Handler。
 
-以下兩個套件只納入匯入驗證。
+以下套件僅納入匯入驗證（未提供直接呼叫正例）。
 
-| 套件 | 未提供直接呼叫正例的原因 |
-| --- | --- |
-| runtime/race | 這個目標下只有套件說明和 amd64v1 的空白匯入，沒有公開可呼叫的 API。 |
-| time/tzdata | 依套件初始化註冊時區資料，沒有公開可呼叫的 API。 |
+| 套件 | 適用平台 | 未提供直接呼叫正例的原因 |
+| --- | --- | --- |
+| runtime/race | Linux、Windows | 這個目標下只有套件說明和 amd64v1 的空白匯入，沒有公開可呼叫的 API。 |
+| time/tzdata | Linux、Windows | 依套件初始化註冊時區資料，沒有公開可呼叫的 API。 |
+| log/syslog | 僅 Windows | Windows 目標下只有 `doc.go`，沒有公開可呼叫的 API（Linux 有獨立呼叫與常量案例）。 |

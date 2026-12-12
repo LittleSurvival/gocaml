@@ -29,7 +29,9 @@ Go, OCaml, 台灣
 sha256=0f9037d198da83aae7fdec7c15d72cbe69f068f495bdf249b4c8ad919b2c7898
 ```
 
-`make stdlib` 從官方工具鏈取得公開簽章，把固定轉接程式和標準庫建成 C archive。這一步需要 Go 1.22.12 與 C 編譯器。SDK 目錄包含 `catalog.tsv`、`catalog-cgo.tsv`、`libgocamlstd.a`。可將它們與 gocaml 一同複製到沒有 Go 的機器，保留預設的同層 `_stdlib/` 或設定 `GOCAML_STDLIB`。編譯器不會生成 Go 程式碼或呼叫 Go 編譯器。連結產物包含預建的 Go 執行期，執行時不需要 SDK。
+Linux 的 `make stdlib` 與 Windows 的 `.\build.cmd stdlib` 會從官方工具鏈取得公開簽章，把固定轉接程式和標準庫建成 C archive。這一步需要對應平台的 Go 1.22.12 與 C 編譯器。SDK 目錄包含 `catalog.tsv`、`catalog-cgo.tsv`、`libgocamlstd.a`。可將它們與 gocaml 一同複製到沒有 Go 的機器，保留預設的同層 `_stdlib/` 或設定 `GOCAML_STDLIB`。編譯器不會生成 Go 程式碼或呼叫 Go 編譯器。連結產物包含預建的 Go 執行期，執行時不需要 SDK。
+
+Linux 手動連結與選用 `CGO_ENABLED=1` 範例：
 
 ```sh
 ./gocaml -O2 -c -o /tmp/words.o examples/stdlib.go
@@ -85,4 +87,4 @@ GOCAML_STDLIB="$empty" ./gocaml -O2 \
 - Linux 基準目錄包含 1,766 個一般函式、3,995 筆接收者與方法、4,654 個常量、456 個變數、1,101 個型別。Windows 各有 1,767、4,008、3,409、460 及 1,113 筆。兩平台都有 42 個泛型函式的 519 個固定實例。目錄筆數只描述可查得的簽章。未實作任意泛型具體化，未逐一執行所有 API。
 - 可使用部分具名型別、物件方法、欄位、錯誤、介面、整數或字串鍵 map、字串和浮點切片、非捕獲回呼、部分解碼函式的同步回寫。見 [整合案例](../../integration/sdk/interop.go)。指標、閉包、並行、任意介面實作與反射型別仍受限，詳見 [已知限制](../design/KNOWN_ISSUES.md)。
 - 目前一併連結並初始化整份 SDK，可能額外註冊 HTTP 處理器、圖像格式與時區資料，並增加產物大小和啟動時間。個別 API 的動態派發及跨語言轉換也有成本，見 [效能紀錄](../verification/BENCHMARKS.md)。
-- `make test-stdlib` 重建並驗證 SDK、獨立來源、ABI、官方範例及逐套件案例。報告在 `_build/stdlib-{api,examples,survey}.json`。確認變動後，可用 `python3 tests/stdlib_report.py --output docs/stdlib/PACKAGES.md` 重建清單。完整標準庫原始碼建置與所有上游測試仍未通過。
+- Linux 以 `make test-stdlib` 重建並驗證 SDK、獨立來源、ABI、官方範例及逐套件案例，報告在 `_build/stdlib-{api,examples,survey}.json`；確認變動後可用 `python3 tests/stdlib_report.py --output docs/stdlib/PACKAGES.md` 重建清單。Windows 對應命令為 `.\build.cmd test-full`，報告在 `_windows\stdlib-{api,examples,survey}.json`，清單以 `python -X utf8 tests\stdlib_report.py --output docs\stdlib\PACKAGES.windows.md` 重建。完整標準庫原始碼建置與所有上游測試仍未通過。

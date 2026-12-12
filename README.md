@@ -320,15 +320,17 @@ The tested toolchains use OCaml 5.3 and LLVM 19 on Windows, OCaml 4.14 and LLVM 
 
 ## 🧪 Testing
 
-| Command | Covers |
-| --- | --- |
-| `.\build.cmd test` / `.\build.cmd test-full` | Windows unit, install, SDK and differential tests. The full run also covers the back end, ABI, official examples and per-package reports |
-| `make test` | Unit tests, CLI, front-end differential, execution differential, fuzzing, and back-end checks |
-| `make test-install` | Install, uninstall, relocation, repeated updates, and name-clash protection, plus -O0 and -O2 runs from a PATH without Go |
-| `make test-stdlib` | Standard library SDK, bridge, API, and official examples |
-| `make bench` | Compile-time and run-time benchmarks |
+| Task | Windows x64 | Linux x86-64 |
+| --- | --- | --- |
+| Quick check | `.\build.cmd test` | `make test` |
+| Installation | Included in `.\build.cmd test` | `make test-install` |
+| Standard library | Selected packages in `test`, every package in `test-full` | `make test-stdlib` |
+| Full validation | `.\build.cmd test-full` | `make test`, `make test-install`, and `make test-stdlib` |
+| Benchmarks | `python -X utf8 bench\run.py --repeats 3 --jobs 2` | `make bench` |
 
-Linux tests require Python 3.10+ and benchmarks also require `time`. Tests use Go 1.22.12 as the reference and compare stdout, stderr, and exit status at both optimization levels. See [ci.yml](.github/workflows/ci.yml) for CI, and [Testing](docs/verification/TESTING.md) and [Standard library differential tests](docs/stdlib/TESTING.md) for every suite and upstream project.
+On Windows, `test` covers unit, installation, platform, core differential, and quick SDK tests. `test-full` adds the back end and ABI, official Go test files, fuzzing, source-package compilation, official examples, and per-package reports. On Linux, `make test` covers unit, CLI, front-end and execution differential, fuzzing, and back-end checks. Linux tests require Python 3.10+, and benchmarks also require `time`.
+
+Every suite uses Go 1.22.12 as the reference and compares stdout, stderr, and exit status at both optimization levels. [CI](.github/workflows/ci.yml) runs both platforms on Ubuntu 24.04 and Windows Server 2022. See [Testing](docs/verification/TESTING.md) and [Standard library differential tests](docs/stdlib/TESTING.md) for every suite and upstream project.
 
 ## 📁 Repository layout
 
@@ -337,6 +339,8 @@ Linux tests require Python 3.10+ and benchmarks also require `time`. Tests use G
 
 ```text
 gocaml/
+├── build.cmd         Windows entry point for setup, build, test, and install
+├── Makefile          Linux build, test, and install targets
 ├── bin/              Command-line interface and runtime embedding
 ├── lib/              Compiler front end, IR, LLVM emission, packages, and standard library bridge
 ├── runtime/          C runtime

@@ -225,7 +225,7 @@ gocaml -O2 examples/sieve.go
 
 `--check` 不會寫入檔案。其餘命令依序產生 `a.ll`、`a.s`、原生物件檔和執行檔。Windows 執行 `.\a.exe`，Linux 執行 `./a.out`。可用 `-o` 指定檔名。
 
-若要從原始碼編譯相依套件，每個檔案各給一次 `--package`，詳見[直接編譯 `unicode/utf16`](../stdlib/README.md#直接編譯套件來源)。遇到尚未支援的語法時，編譯器會回報原始碼位置，並以非零狀態退出。
+若要從原始碼編譯相依套件，每個檔案各給一次 `--package`，詳見[直接編譯 `unicode/utf16`](../stdlib/README.md#直接編譯套件來源)。遇到尚未支援的語法時，編譯器會回報原始碼位置，並以非零結束狀態失敗。
 
 ## 📊 支援狀態
 
@@ -272,7 +272,7 @@ gocaml -O2 examples/sieve.go
 | --- | --- |
 | 依 [Go 1.22 規格](https://github.com/golang/go/blob/go1.22.0/doc/go_spec.html) 實作完整語言，以 Go 1.22.12 為參考實作 | 與 gc 產生的 Go 物件檔互鏈。C 邊界在 Windows 使用 Microsoft x64 ABI，在 Linux 使用 System V AMD64 ABI |
 | 標準庫以 Go 1.22.12 的 linux/amd64 和 windows/amd64 各自設定 `CGO_ENABLED=0` 的 `go list std` 為基準 | 自舉。編譯器以 OCaml 撰寫，自我編譯不適用 |
-| `-O0` 與 `-O2` 的標準輸出、錯誤輸出和結束狀態都與官方實作一致 | |
+| `-O0` 與 `-O2` 的標準輸出、標準錯誤和結束狀態都與官方實作一致 | |
 
 官方 Go 1.22.12 工具鏈只用於建置固定版本的標準庫和轉接程式，以及提供差分測試的參考結果。
 
@@ -320,15 +320,17 @@ Windows 驗證環境使用 OCaml 5.3 和 LLVM 19，Linux 使用 OCaml 4.14 和 L
 
 ## 🧪 測試
 
-| 命令 | 內容 |
-| --- | --- |
-| `.\build.cmd test` / `.\build.cmd test-full` | Windows 單元、安裝、SDK 與差分測試。完整驗證包含後端、ABI、官方範例及逐套件報告 |
-| `make test` | 單元測試、CLI、前端差分、執行差分、模糊測試與後端檢查 |
-| `make test-install` | 安裝、移除、搬移、重複更新與同名命令保護，並在不含 Go 的 PATH 驗證 -O0 與 -O2 |
-| `make test-stdlib` | 標準庫 SDK、轉接層、API 與官方範例 |
-| `make bench` | 編譯與執行效能量測 |
+| 工作 | Windows x64 | Linux x86-64 |
+| --- | --- | --- |
+| 快速檢查 | `.\build.cmd test` | `make test` |
+| 安裝 | 包含在 `.\build.cmd test` | `make test-install` |
+| 標準庫 | `test` 檢查部分套件，`test-full` 檢查全部套件 | `make test-stdlib` |
+| 完整驗證 | `.\build.cmd test-full` | `make test`、`make test-install` 與 `make test-stdlib` |
+| 效能量測 | `python -X utf8 bench\run.py --repeats 3 --jobs 2` | `make bench` |
 
-Linux 測試另需 Python 3.10 以上版本，效能量測還需要 `time`。測試以 Go 1.22.12 為參考實作，比對兩個最佳化等級的標準輸出、錯誤流與退出狀態。CI 設定見 [ci.yml](../../.github/workflows/ci.yml)，各測試套件與上游專案驗證見[驗證說明](../verification/TESTING.md)與[標準庫差分測試](../stdlib/TESTING.md)。
+Windows 的 `test` 包含單元、安裝、平台、核心差分與快速 SDK 測試。`test-full` 另加後端與 ABI、Go 官方測試檔、模糊測試、原始碼套件編譯、官方範例及逐套件報告。Linux 的 `make test` 包含單元、CLI、前端與執行差分、模糊測試及後端檢查。Linux 測試需要 Python 3.10 以上版本，效能量測另需 `time`。
+
+所有測試都以 Go 1.22.12 為參考實作，比對兩個最佳化等級的標準輸出、標準錯誤與結束狀態。[CI](../../.github/workflows/ci.yml) 在 Ubuntu 24.04 與 Windows Server 2022 分別驗證兩個平台。各測試套件與上游專案見[驗證說明](../verification/TESTING.md)與[標準庫差分測試](../stdlib/TESTING.md)。
 
 ## 📁 專案結構
 
@@ -337,6 +339,8 @@ Linux 測試另需 Python 3.10 以上版本，效能量測還需要 `time`。測
 
 ```text
 gocaml/
+├── build.cmd         Windows 的工具準備、建置、測試與安裝入口
+├── Makefile          Linux 的建置、測試與安裝目標
 ├── bin/              命令列介面與執行期嵌入
 ├── lib/              編譯器前端、IR、LLVM 生成、套件與標準庫轉接層
 ├── runtime/          C 執行期
@@ -371,7 +375,7 @@ gocaml/
 
 - 最小 Go 原始碼
 - 完整命令與最佳化等級
-- gocaml 的輸出與退出狀態
+- gocaml 的輸出與結束狀態
 - Go 1.22.12 的預期結果
 
 ## 📄 授權

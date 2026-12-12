@@ -13,6 +13,6 @@
 
 - 原生平台限 Linux x86-64 和 Windows x64，使用各自的工具鏈及 SDK。尚未支援交叉編譯、Windows ARM64、MSVC 工具鏈、原始碼層級除錯資訊或增量編譯。無法直接互鏈 gc 的 Go 物件。
 - Windows 預設保留 8 MiB 執行緒堆疊，深度遞迴仍可能溢位。原生記憶體管理使用單執行緒參照計數，無循環回收，Go 物件仍由 Go GC 管理。panic 直接終止，沒有完整堆疊展開或 recover。測試以 GOTRACEBACK=none 比對。尚未處理堆疊成長及資源耗盡隔離。
-- Windows 的 `log/syslog` 只提供套件名稱，Linux 的函式和常量在 Windows 應拒絕。Go 1.22.12 參考組以 `CGO_ENABLED=0` 聯合連結 162 套件會遇到 `__imp_Sleep` 錯誤。測試另記同一程式的外部連結結果，詳見[驗證](../verification/TESTING.md)。
+- Windows 的 `log/syslog` 只提供套件名稱，Linux 的函式和常量在 Windows 應拒絕。Go 1.22.12 參考組以 `CGO_ENABLED=0` 聯合連結 162 套件會遇到 `__imp_Sleep` 錯誤。測試另記同一程式的外部連結結果，詳見[標準庫驗證](../stdlib/TESTING.md#windows-重跑)。
 - 語法分析能同步回復，最多十筆診斷。部分詞法與語意錯誤在第一筆即停止。未依 //line 映射位置，明列檔案不篩 build tag。會拒絕 embed、linkname、cgo 等未支援指令，部分 gc 專用提示僅檢查位置。限制包括 512 位元整數常量、16 MiB 常量字串串接及 1024 層語法巢狀。
 - Go 1.22.2 在 tests/range 有四筆分歧，採 1.22.12 作為基準。型別矩陣另有 14 筆 go/types 允許具型別非整數位移量的衝突，依 [位移規則](https://github.com/golang/go/blob/go1.22.12/doc/go_spec.html#L4422-L4424) 拒絕，單獨計數。官方負例調查只保證拒絕及位置，尚未驗證每條 ERROR 規則。
