@@ -3,7 +3,10 @@ ifneq ($(wildcard $(GO122)/go),)
 export PATH := $(GO122):$(PATH)
 endif
 
-.PHONY: all core stdlib test test-stdlib check clean bench
+PREFIX ?= $(HOME)/.local
+DESTDIR ?=
+
+.PHONY: all core stdlib install uninstall install-system uninstall-system test test-stdlib test-install check clean bench
 all: core stdlib
 
 core:
@@ -20,6 +23,20 @@ _stdlib/catalog.tsv _stdlib/catalog-cgo.tsv _stdlib/libgocamlstd.a &: stdlib/gen
 	cp stdlib/bridge.go _stdlib/bridge.go
 	cd _stdlib && GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1 go build -trimpath -buildmode=c-archive -ldflags='-s -w' -o libgocamlstd.tmp.a bridge.go exports.go
 	mv -f _stdlib/libgocamlstd.tmp.a _stdlib/libgocamlstd.a
+
+install install-system: all
+
+install uninstall:
+	sh scripts/install.sh $@ "$(PREFIX)" "$(DESTDIR)"
+
+# Compile as the caller. Only copying to a protected prefix requires sudo.
+install-system uninstall-system: PREFIX = /usr/local
+install-system uninstall-system:
+	@elevate=; if [ -z "$(DESTDIR)" ] && [ "$$(id -u)" != 0 ]; then elevate=sudo; fi; \
+	$$elevate sh scripts/install.sh $(@:-system=) "$(PREFIX)" "$(DESTDIR)"
+
+test-install: all
+	python3 integration/install.py
 
 test-stdlib: all
 	sh tests_frontend/sdk.sh

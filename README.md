@@ -8,6 +8,8 @@
 
 在 Ubuntu 24.04 或 Windows 的 WSL Ubuntu 內進入專案目錄。請先準備 [Go 1.22.12](docs/TESTING.md)，Makefile 會優先使用 `~/sdk/go1.22.12/bin`。只建置不依賴 Go 的核心可用 `make core`。
 
+準備好相依套件後，執行 `make install-system` 即可建置並安裝到 `/usr/local`，讓所有帳號都能在任意目錄使用 `gocaml`。只供目前帳號使用可執行 `make install`。詳見[全域安裝與移除](docs/INSTALL.md)。
+
 ```sh
 sudo apt-get update
 sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \

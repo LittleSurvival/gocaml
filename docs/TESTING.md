@@ -16,10 +16,13 @@ go version
 
 ## 差分與上游案例
 
+`make test-install` 會在暫存目錄測試[安裝與移除](INSTALL.md)、搬移、重複更新、缺檔後重試及同名命令保護。它也會在不含 Go 的 PATH 從專案外編譯使用標準庫的程式，並檢查 `-O0` 與 `-O2` 的執行結果。
+
 單獨執行 Python 測試前，請先確認 PATH 中的 Go 版本為 1.22.12。以下命令涵蓋核心回歸、標準庫、型別矩陣、上游專案和[效能量測](BENCHMARKS.md)。
 
 ```sh
 make test
+make test-install
 make test-stdlib
 python3 tests_frontend/type_matrix.py
 python3 tests/upstream.py --project euler

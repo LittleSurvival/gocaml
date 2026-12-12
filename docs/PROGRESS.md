@@ -1,5 +1,9 @@
 # 開發紀錄
 
+## 全域安裝，2026-12-12
+
+本機 main 新增[個人與系統安裝](INSTALL.md)。在乾淨的 Ubuntu 24.04 容器執行 `make test`、`make test-install` 和 `make test-stdlib` 均通過，核心差分 343/343。一般帳號從乾淨原始碼執行 `make -j2 install` 和 `make clean`，仍能在專案外、無 Go 的 PATH 編譯並執行文件範例。另由 root 執行 `make install-system`、一般帳號編譯 `examples/stdlib.go`，再移除。PowerShell 經 WSL 的暫存安裝也通過中文與空格路徑驗證。已把安裝測試加入 CI，尚未執行遠端工作流程。
+
 ## 最新驗收，2026-12-12
 
 本機 main，程式碼 `b7b7e15`。已匯出乾淨來源，在兩個獨立 Ubuntu 24.04 容器目錄建置。空 Go PATH 的 `make core` 可產生並執行篩法，完整 `make test` 與 `make test-stdlib` 均通過。WSL 另跑了 SDK 差分、[核對表](stdlib/PACKAGES.md)、原版 Example 與上游專案。沒有 Git 遠端，未執行代管 CI。
