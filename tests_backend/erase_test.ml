@@ -109,3 +109,34 @@ let () =
   let valid = compile
     "var r R; var x [2]X = r; var f Flag = r == x; if f { print(x[0]) }" in
   Verify.check (Erase.program valid)
+
+let () =
+  let lower body =
+    let source = Printf.sprintf {|package main
+var global = []int{1}
+func f() int { return 0 }
+func main() { %s }
+|} body in
+    let file = Parser.parse "ownership.go" source in
+    let program = Erase.program (Sema.compile ~executable:true [file]) in
+    Verify.check program;
+    let count op optimize =
+      let prefix = "call void @gc_" ^ op ^ "(" in
+      Llvm.emit ~optimize program |> String.split_on_char '\n'
+      |> List.filter (fun s -> String.starts_with ~prefix (String.trim s))
+      |> List.length in
+    (* Count matched changes before LLVM's standard optimization pipeline.
+       The bounds check must remain for every access, even in borrowed mode. *)
+    let saved op = count op false - count op true in
+    assert (count "bounds" false > 0 && saved "bounds" = 0);
+    assert (saved "retain" = saved "release");
+    saved "retain" in
+  assert (lower "a:=[]int{2}; i:=0; a[i]=i; a[0]++; println(a[i])" = 3);
+  List.iter (fun body -> assert (lower body = 0)) [
+    "println(global[0])";
+    "a:=[]int{2}; a,a[0]=nil,4";
+    "a:=[]int{2}; a[0]=f()";
+    "a:=[]int{2}; a[f()]++";
+    "a:=[]int{2}; println(a[f()])";
+    "a:=[]int{2}; println(a[:][0])";
+  ]

@@ -51,7 +51,7 @@ def instrument(ir):
     # LLVM's ASan pass visits marked functions only. Keep the verified
     # original intact and instrument a separate module for the extra run.
     tagged = ir.with_name('tagged.ll')
-    out = ir.with_name('asan.ll')
+    out = ir.with_name(ir.stem + '-asan.ll')
     text = ir.read_text(encoding='utf-8')
     marked, count = re.subn(r'^(define .*) \{$', r'\1 sanitize_address {',
                             text, flags=re.MULTILINE)
@@ -82,9 +82,14 @@ def check(tmp, compiler, sanitize, generated):
         run(compiler, '--emit-llvm', '-o', ir, test)
         run('opt', '-passes=verify', '-disable-output', ir)
         check_layout(ir, abi)
-        modules = [ir, instrument(ir)] if generated else [ir]
-        for module in modules:
-            for level in ['-O0', '-O2']:
+        optimized = tmp / 'optimized.ll'
+        run(compiler, '-O2', '--emit-llvm', '-o', optimized, test)
+        run('opt', '-passes=verify', '-disable-output', optimized)
+        modules = [(ir, ('-O0', '-O2')), (optimized, ('-O0',))]
+        if generated:
+            modules += [(instrument(ir), ('-O0', '-O2')), (instrument(optimized), ('-O0',))]
+        for module, levels in modules:
+            for level in levels:
                 run('clang', level, '-c', module, '-o', obj)
                 run('gcc', *flags, obj, runtime, '-o', native)
                 actual = observe(native)

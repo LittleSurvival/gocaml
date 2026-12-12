@@ -113,6 +113,7 @@ let viewed_arrays program =
   found
 
 type builder = {
+  optimize : bool;
   viewed : (int,unit) Hashtbl.t;
   data : Buffer.t;
   entry : Buffer.t;
@@ -458,6 +459,11 @@ let append b ty value source n =
     dst source n (element_size ty);
   temp b "load %%slice, ptr %s" dst
 
+(* A leaf integer/boolean cannot call user code or overwrite a slot. *)
+let scalar_leaf e = match e.op with
+  | Load _ | Const _ -> integer e.ty || e.ty = Bool
+  | _ -> false
+
 let rec expression b expr =
   (match expr.ty with
    | UntypedNil | Defined _ | Array (_, Defined _) | SliceTy (Defined _ | UntypedNil) -> invalid_arg "defined expression reached LLVM lowering"
@@ -637,10 +643,10 @@ let rec expression b expr =
       release b (x.ty,value);
       n
   | Index (({ty=SliceTy elem;_} as x), n) ->
-      let value = expression b x in
+      let value, finish = slice_access b x (scalar_leaf n) in
       let addr = checked_slice_address b x.ty value (evaluate_index b n) in
       let item = temp b "load %s, ptr %s" (llvm_type elem) addr in
-      release b (x.ty,value);
+      finish ();
       item
   | Len ({ty=Array (n,_);_} as x) ->
       ignore (expression b x);
@@ -697,6 +703,16 @@ let rec expression b expr =
       let results = values b (Multi (name, args, tys)) in
       assign b (List.map Option.some temps) results;
       expression b body
+(* The local slot keeps the backing alive for this single access. Borrow
+   only when every intervening evaluation is a scalar leaf, and no earlier
+   store in the same assignment can rebind the owner. All other accesses
+   keep a separate reference, including views, calls and global loads. *)
+and slice_access b x stable =
+  match x.op with
+  | Load v when b.optimize && stable && not v.global -> load b v, Fun.id
+  | _ ->
+      let value = expression b x in
+      value, (fun () -> release b (x.ty,value))
 and evaluate_index b e =
   cast_int b e.ty Uint64 (expression b e), Bool.to_int (signed e.ty)
 and arguments b exprs =
@@ -815,12 +831,15 @@ let rec statements b slots targets stmts =
                 if managed t then release b (t,temp b "load %s, ptr %s" (llvm_type t) addr);
                 instr b "store %s, ptr %s" (typed value) addr
           | Some (SliceElement (x,index)) ->
-              let slice = expression b x in
+              let stable = match targets,rhs with
+                | [_],Values [y] -> scalar_leaf index && scalar_leaf y
+                | _ -> false in
+              let slice, finish = slice_access b x stable in
               let i = evaluate_index b index in
               fun value ->
                 let address = checked_slice_address b x.ty slice i in
                 instr b "store %s, ptr %s" (typed value) address;
-                release b (x.ty,slice)
+                finish ()
           | Some (Element (v, index)) ->
               let i = evaluate_index b index in
               fun value ->
@@ -836,7 +855,7 @@ let rec statements b slots targets stmts =
         instr b "call void @gc_clear(ptr %s, i64 %s, i64 %d)" ptr len (element_size x.ty);
         release b (x.ty,value)
     | SliceUpdate (base, index, op, rhs) ->
-        let slice = expression b base in
+        let slice, finish = slice_access b base (scalar_leaf index && scalar_leaf rhs) in
         let i = evaluate_index b index in
         let y = expression b rhs in
         let addr = checked_slice_address b base.ty slice i in
@@ -844,7 +863,7 @@ let rec statements b slots targets stmts =
         let x = temp b "load %s, ptr %s" (llvm_type elem) addr in
         let updated = binary b op elem x rhs.ty y in
         instr b "store %s %s, ptr %s" (llvm_type elem) updated addr;
-        release b (base.ty,slice)
+        finish ()
     | Update (v, index, op, rhs) ->
         let i = evaluate_index b index in
         let y = expression b rhs in
@@ -963,8 +982,8 @@ let emit_function b fn =
   Buffer.add_buffer b.data b.code;
   Buffer.add_string b.data "}\n"
 
-let emit program =
-  let b = { viewed = viewed_arrays program; data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
+let emit ?(optimize=false) program =
+  let b = { optimize; viewed = viewed_arrays program; data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
             serial = 0; current = ""; closed = true } in
   Buffer.add_string b.data prelude;
   List.iter (fun v ->

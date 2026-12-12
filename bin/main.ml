@@ -60,7 +60,7 @@ let emit program =
   let dir = if stream then Filename.get_temp_dir_name () else Filename.dirname out in
   temporary ~temp_dir:dir ".part" (fun output ->
     temporary ".ll" (fun source ->
-      write source (Llvm.emit program);
+      write source (Llvm.emit ~optimize:!optimize program);
       let passes = if !optimize then "verify,default<O2>,verify" else "verify" in
       let lower path =
         (* LLVM uses the input path as its module ID. Keep temporary names

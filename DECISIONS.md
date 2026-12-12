@@ -7,4 +7,10 @@
 - Go 1.22.12 的 [型別具體化](https://github.com/golang/go/blob/go1.22.12/src/cmd/compile/internal/noder/helpers.go#L78-L109) 是無型別位移量的相容性參考。若內層位移結果在外層作為位移量，非負整數通常具體化為 uint，負值為 int，rune 為 int32。保留延遲的位移量型別，避免一般賦值的 int 預設引發錯誤 panic。回歸見 integration/semantic/valid/nested_shift.go 和 tests_backend/nested_shift.go。
 - 依 [Csmith 論文](https://www.flux.utah.edu/paper/yang-pldi11/) 的差分策略限制生成器至結果確定的子集，配合 [Go fuzz](https://go.dev/doc/security/fuzz/) 的失敗案例保留原則。LLVM verifier 僅檢查結構。若新增自有 LLVM 轉換，評估 [Alive2](https://pldi21.sigplan.org/details/pldi-2021-papers/5/Alive2-Bounded-Translation-Validation-for-LLVM) 的有界驗證限制。現階段沒有自有最佳化 pass。
 - [標籤](https://github.com/golang/go/blob/go1.22.12/src/go/types/labels.go) 獨立於變數名稱且限制在函式內。解析跳轉時記錄目的結構的來源位置，套用 [終止語句規則](https://github.com/golang/go/blob/go1.22.12/src/go/types/return.go) 時可直接查詢某個無條件迴圈或 switch 是否有 break 指向它。IR 標示跨越的迴圈與 switch 層數，Verify 要求 continue 終點必為迴圈。
-- 依 [Go 1.22 方法宣告與運算式](https://github.com/golang/go/blob/go1.22.12/doc/go_spec.html#L2980) 在語意層以定義型別的身分與方法名綁定方法，呼叫時將接收者當第一個值引數，函式初始化依賴也納入方法。Go 的 fmt 與 panic 可能隱式呼叫 Error 或 String，缺少對應介面及恢復語意時拒絕此種輸出。
+- 依 [Go 1.22 方法宣告與運算式](https://github.com/golang/go/blob/go1.22.12/doc/go_spec.html#Method_declarations) 在語意層以定義型別的身分與方法名綁定方法，呼叫時將接收者當第一個值引數，函式初始化依賴也納入方法。Go 的 fmt 與 panic 可能隱式呼叫 Error 或 String，缺少對應介面及恢復語意時拒絕此種輸出。
+
+## 切片索引的參照計數
+
+用 bench/ownership.py 量到篩法中每次索引都會產生一對 retain 與 release。若來源是區域變數的直接讀取，索引以及寫入的值只含整數或布林常量、變數載入，從取得描述值到元素存取間就沒有能改寫持有者的操作。限單一目的地的寫入。僅在 -O2 由 LLVM IR 生成器借用這個描述值，省略這一對操作。元素位址、界限檢查、求值次序、值與其他持有者的生命週期不變。
+
+多重賦值可能先釋放舊切片再寫元素，因此禁止借用。全域、函式呼叫、重切片及複合運算式仍保留參照。tests_backend/erase_test.ml 比對簡化前後的 retain、release、bounds 數，borrow.go 和其他案例以 LLVM verifier、ASan 及 Go 差分驗證。此規則依賴單執行緒模型，加入指標、閉包或並行前須重新審核。未以形式工具證明。
