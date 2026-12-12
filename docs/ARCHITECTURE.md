@@ -25,4 +25,4 @@
 
 ## 平行任務鎖
 
-主代理獨佔根目錄文件、建置、CLI、Diagnostic、Scope、Sema、Expression、Statement、Term、Verify 與整合測試。Frontend 獨佔 Ast、Lexer、Parser、tests_frontend/。Backend 獨佔 Ir、Erase、Llvm、runtime/、tests_backend/。Verification 獨佔 tests/、bench/。共用契約經主代理確認後才修改。子代理在獨立目錄測試，不提交。獨立審查以唯讀為原則。
+主代理獨佔根目錄文件、docs/、建置、CLI、Diagnostic、Scope、Sema、Expression、Statement、Term、Verify 與整合測試。Frontend 獨佔 Ast、Lexer、Parser、tests_frontend/。Backend 獨佔 Ir、Erase、Llvm、runtime/、tests_backend/。Verification 獨佔 tests/、bench/。共用契約經主代理確認後才修改。子代理在獨立目錄測試，不提交。獨立審查以唯讀為原則。

@@ -2,7 +2,7 @@
 
 Run from the project root with Python 3.10+ and Go 1.22.12 on PATH.
 No generated program is executed. Earlier 1.22 releases have integer-range
-differences, reported as failures here. See tests/README.md.
+differences, reported as failures here. See docs/TESTING.md.
 """
 from itertools import product
 from pathlib import Path

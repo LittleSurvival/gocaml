@@ -6,6 +6,8 @@ from pathlib import Path
 
 from stdlib_survey import ROOT, TARGET, VERSION
 
+INDEX = Path("docs/stdlib/PACKAGES.md")
+
 
 def render(survey, examples):
     if (survey["compiler_sha256"] != examples["compiler"]
@@ -27,7 +29,7 @@ def render(survey, examples):
         "",
         f"以 {VERSION} Linux amd64、CGO_ENABLED=0 為基準。下列 {joint['count']} 個公開套件均通過單獨匯入檢查及聯合執行。",
         "連結指向通過 Go、gocaml -O0 及 -O2 對照的個別案例。最後一欄是套件本身全部 GoFiles 的靜態檢查。",
-        "空白處代表該類沒有案例。完整判定方式見 [驗證說明](README.md)。",
+        "空白處代表該類沒有案例。完整判定方式見 [驗證說明](TESTING.md)。",
         "",
         "| 套件 | 呼叫案例 | 常量 | Go 官方範例 | 原始碼 --check |",
         "| --- | --- | --- | --- | --- |",
@@ -42,7 +44,7 @@ def render(survey, examples):
             files = info.get(kind, {})
             if any(status != "passed" for status in files.values()):
                 raise ValueError(f"failed {kind} for {name}")
-            return "、".join(f"[{Path(f).stem}]({f})" for f in sorted(files))
+            return "、".join(f"[{Path(f).stem}](../../tests/stdlib/{f})" for f in sorted(files))
 
         calls, constants = links("calls"), links("constants")
         if not calls:
@@ -63,7 +65,7 @@ if __name__ == "__main__":
                     for name in ("survey", "examples")))
     if args.output:
         args.output.write_text(body, encoding="utf8")
-    elif body != (ROOT / "tests/stdlib/PACKAGES.md").read_text(encoding="utf8"):
+    elif body != (ROOT / INDEX).read_text(encoding="utf8"):
         raise SystemExit("stale package index, review reports before regenerating")
     else:
-        print("Package coverage matches tests/stdlib/PACKAGES.md")
+        print(f"Package coverage matches {INDEX.as_posix()}")

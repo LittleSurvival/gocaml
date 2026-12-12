@@ -2,7 +2,7 @@
 
 在 Linux amd64、Python 3.10+、Go 1.22.12、LLVM 18 與已建置的 gocaml 上從專案根目錄執行。使用支援 pidfd 的 Linux 核心。測試工具在獨立暫存目錄限制 CPU、記憶體、檔案與輸出大小，並以 process group 限時終止。它沒有隔離網路或檔案權限，僅供受信任案例使用。
 
-執行 `make test-stdlib` 驗證 [標準庫與原版套件來源](../STDLIB.md)。[逐套件結果](stdlib/PACKAGES.md) 由相同編譯器與 SDK 的報告產生，[差分說明](stdlib/README.md) 列出篩選、執行和重現方式。
+執行 `make test-stdlib` 驗證 [標準庫與原版套件來源](STDLIB.md)。[逐套件結果](stdlib/PACKAGES.md) 由相同編譯器與 SDK 的報告產生，[差分說明](stdlib/TESTING.md) 列出篩選、執行和重現方式。
 
 若系統版本較舊，可依[下載頁](https://go.dev/dl/#go1.22.12)在獨立目錄準備參考工具鏈。以下設定限目前的 shell。
 
@@ -15,6 +15,19 @@ go version
 ```
 
 ## 差分與上游案例
+
+單獨執行 Python 測試前，請先確認 PATH 中的 Go 版本為 1.22.12。以下命令涵蓋核心回歸、標準庫、型別矩陣、上游專案和[效能量測](BENCHMARKS.md)。
+
+```sh
+make test
+make test-stdlib
+python3 tests_frontend/type_matrix.py
+python3 tests/upstream.py --project euler
+python3 tests/upstream.py --project collatz
+make bench
+```
+
+若要分別執行各組差分測試或取得官方案例的診斷報告，可使用下列命令。
 
 ```sh
 python3 tests/verify.py --suite core --suite challenge --suite semantic --suite official --suite range --fuzz 12
