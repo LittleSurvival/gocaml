@@ -77,8 +77,26 @@ let () =
        [Some [_;_],[_;{it=Fallthrough;_}]; None,[]; Some [_],[_]]);_}] -> ()
    | _ -> failwith "expression switch");
   (match statements "switch f()\n{ case a(): break }" with
-   | [{it=Switch (Some {it=Expr _;_},None,[Some [_],[{it=Break;_}]]);_}] -> ()
+   | [{it=Switch (Some {it=Expr _;_},None,[Some [_],[{it=Break None;_}]]);_}] -> ()
    | _ -> failwith "switch semicolon insertion");
+  (match statements "外:\nfor { Inner: switch {default: continue 外; break Inner} }" with
+   | [{it=Label ({it="外";_}, {it=For (None,None,None,
+        [{it=Label ({it="Inner";_},{it=Switch (_,_,[None,
+          [{it=Continue (Some {it="外";_});_}; {it=Break (Some {it="Inner";_});_}]]);_});_}]);_});_}] -> ()
+   | _ -> failwith "labeled branch destinations");
+  (match statements "a: b: ; c:" with
+   | [{it=Label (_, {it=Label (_, {it=Empty; at=explicit});_});_};
+      {it=Label ({it="c";_}, {it=Empty; at=implicit});_}] ->
+       assert (explicit.line=3 && explicit.column=7 && implicit.line=4 && implicit.column=1)
+   | _ -> failwith "nested labels and implicit empty statement");
+  (match statements "break\nL: continue /*\n*/ M: f()" with
+   | [{it=Break None;_}; {it=Label ({it="L";_},{it=Continue None;_});_};
+      {it=Label ({it="M";_},{it=Expr _;_});_}] -> ()
+   | _ -> failwith "newline terminates an unlabeled branch");
+  List.iter (fun body -> expect_error ("package p\nfunc f(){\n" ^ body ^ "\n}"))
+    [ "(L): f()"; "a.L: return"; "1: f()"; "L\n: f()"; "L:: f()";
+      "break L M"; "continue L.x"; "break (L)"; "continue 1"; "goto L"; "L: goto L";
+      "if L: true {}"; "switch { case 1: L: case 2: }"; "L: else {}" ];
   let f = parse "package p\ntype P struct { x,y int\n enabled bool; _ byte }\nvar z = P{y:3,x:2}" in
   (match f.aliases, f.globals with
    | [_,false,Struct (_,[[_;_],Named _;[_],Named _;[_],Named _])],
@@ -206,6 +224,8 @@ let () =
     | Error errors -> List.map (fun (at,_) -> at.Diagnostic.line) errors
   in
   assert (lines "package p\nfunc f(){\nx := ;\ny := ;\n}\nvar z = ;" = [3;4;6]);
+  assert (lines "package p\nfunc f(){\nL: x := ;\nbreak 2;\nM: goto L;\n}" = [3;4;5]);
+  assert (lines "package p\nfunc f(){\nswitch {case 1: L: case 2: x:=;}\ny:=;\n}" = [3;3;4]);
   assert (lines "package p\nfunc f(){\nswitch x {case 0: y:=; case 1: x=;}\nvar z = ;\n}" = [3;3;4]);
   assert (lines "package p\nfunc f(){\nx := ;\nvar y = \"unterminated" = [3;4]);
   assert (lines "package p\nvar x = //\xff" = [2]);
@@ -215,6 +235,7 @@ let () =
   assert (List.length (lines ("package p\nfunc f(){\n" ^ repeated ^ "}")) = 10);
   let expression text = "package p\nvar x = " ^ text in
   let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
+  expect_error ("package p\nfunc f(){" ^ repeat 5000 "L:" ^ "}");
   ignore (parse (expression (String.make 10_000 '0')));
   List.iter (fun text -> expect_error (expression text))
     [ String.make 10_001 '0'; repeat 5000 "!" ^ "true";

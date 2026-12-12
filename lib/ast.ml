@@ -49,8 +49,9 @@ and stmt_kind =
   | For of stmt option * expr option * stmt option * stmt list
   | Range of expr list * string * expr * stmt list
   | Return of expr list
-  | Break
-  | Continue
+  | Label of ident * stmt
+  | Break of ident option
+  | Continue of ident option
   | Empty
 
 type param = ident option * typ

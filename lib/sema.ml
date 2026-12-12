@@ -64,7 +64,8 @@ let register main c package constants variables (b:Ast.binding) =
       else add b
 
 let compile_function c fn sg =
-  let c = nested {c with deps=ref []; locals=ref []; results=sg.outputs} in
+  let c = nested {c with deps=ref []; locals=ref []; results=sg.outputs;
+                          labels=Hashtbl.create 8; breaks=Hashtbl.create 8} in
   let bind (param,_) ty =
     let v = fresh c ty false in
     Option.iter (fun id -> define (current c) id (lazy (Variable v))) param;
@@ -76,7 +77,7 @@ let compile_function c fn sg =
   let setup = List.map (fun (_,v) -> Statement.set v (Term.zero v.I.ty)) named in
   let body = Statement.statements {c with named} fn.body in
   check_used (current c);
-  if sg.outputs <> [] && not (Statement.terminates c.panics fn.body) then
+  if sg.outputs <> [] && not (Statement.terminates c fn.body) then
     error fn.name.at "missing return in %s" fn.name.it;
   { I.name=sg.symbol; params; results=sg.outputs; locals=List.rev !(c.locals);
     body=setup @ body }, !(c.deps)
@@ -96,7 +97,8 @@ let compile ~executable files =
       if id.it="init" then error id.at "cannot import package as init";
       define ~check_use:true imports id (lazy Import)) file.imports;
     let c = {serial; scopes=[imports;package]; locals=init_locals; deps=ref [];
-             iota=None; results=[]; named=[]; in_loop=false; in_switch=false;
+             iota=None; results=[]; named=[]; controls=[];
+             labels=Hashtbl.create 0; breaks=Hashtbl.create 0;
              panics=Hashtbl.create 8} in
     List.iter (fun ((id,_,_) as a) ->
       if id.it="init" || (id.it="main" && top.it="main") then

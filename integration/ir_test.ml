@@ -11,8 +11,12 @@ let rejects stmt =
 
 let () =
   Verify.check (program [Set([Some v],Values [number]); Return (Values [{ty=Int; op=Load v}])]);
-  rejects Break;
-  rejects Continue;
+  rejects (Break 0);
+  rejects (Continue 0);
+  rejects (Loop(None,[Break (-1)],[]));
+  rejects (Loop(None,[Continue 1],[]));
+  rejects (Loop(None,[Switch [None,[Continue 0],false]],[]));
+  Verify.check (program [Loop(None,[Switch [None,[Continue 1; Break 1],false]],[])]);
   rejects (Return (Values []));
   rejects (Set([Some v], Values [Term.zero String]));
   rejects (Set([Some {v with id=7}], Values [number]));

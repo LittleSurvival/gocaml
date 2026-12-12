@@ -12,6 +12,7 @@ type entry = {
 }
 type scope = (string,entry) Hashtbl.t
 type dependency = Global of int | Calls of string
+type control = { label : string option; start : loc; loop : bool }
 type context = {
   serial : int ref;
   scopes : scope list;
@@ -20,8 +21,9 @@ type context = {
   iota : int option;
   results : I.typ list;
   named : (ident * I.var) list;
-  in_loop : bool;
-  in_switch : bool;
+  controls : control list;
+  labels : (string,bool ref) Hashtbl.t;
+  breaks : (loc,unit) Hashtbl.t;
   panics : (loc,unit) Hashtbl.t
 }
 

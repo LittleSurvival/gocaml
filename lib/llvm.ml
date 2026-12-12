@@ -98,7 +98,7 @@ let viewed_arrays program =
     | SliceElement (x,i) -> expr x; expr i
   in
   let rec block stmts = List.iter (function
-    | Fresh _ | Break | Continue -> ()
+    | Fresh _ | Break _ | Continue _ -> ()
     | Set (_,r) | Return r -> rhs r
     | Assign (lhs,r) -> List.iter (Option.iter target) lhs; rhs r
     | Update (_,i,_,y) -> expr i; expr y
@@ -788,7 +788,14 @@ let return b slots vs =
       ) (0, "poison") vs in
       finish b "ret %s %s" ty result
 
-type targets = { break_to : string option; continue_to : string option }
+(* IR depths count every loop and switch. A switch occupies a frame even
+   when a continue jumps through it to a loop's post block. *)
+type branch_target = { break_to : string; continue_to : string option }
+
+let branch_target targets depth =
+  match List.nth_opt targets depth with
+  | Some target -> target
+  | None -> invalid_arg "branch target outside enclosing statements"
 
 let rec statements b slots targets stmts =
   let statement = function
@@ -885,10 +892,11 @@ let rec statements b slots targets stmts =
          | Some cond -> branch b (expression b cond) run past
          | None -> jump b run);
         start b run;
-        statements b slots { break_to = Some past; continue_to = Some step } body;
+        let frame label = { break_to = past; continue_to = Some label } :: targets in
+        statements b slots (frame step) body;
         fallthrough b step;
         start b step;
-        statements b slots { break_to = Some past; continue_to = Some check } post;
+        statements b slots (frame check) post;
         fallthrough b check;
         start b past
     | Switch cases ->
@@ -911,7 +919,7 @@ let rec statements b slots targets stmts =
           | [] -> ()
           | (label, (_, body, fall)) :: rest ->
               start b label;
-              statements b slots { targets with break_to = Some past } body;
+              statements b slots ({ break_to = past; continue_to = None } :: targets) body;
               let next = match fall, rest with
                 | false, _ -> past
                 | true, (next, _) :: _ -> next
@@ -922,8 +930,11 @@ let rec statements b slots targets stmts =
         in
         bodies arms;
         start b past
-    | Continue -> jump b (Option.get targets.continue_to)
-    | Break -> jump b (Option.get targets.break_to)
+    | Continue depth ->
+        (match (branch_target targets depth).continue_to with
+         | Some label -> jump b label
+         | None -> invalid_arg "continue target is a switch")
+    | Break depth -> jump b (branch_target targets depth).break_to
     | Return rhs -> return b slots (values b rhs)
   in
   List.iter (fun stmt -> if not b.closed then statement stmt) stmts
@@ -942,7 +953,7 @@ let emit_function b fn =
   (* A return may bypass any local declaration, so cleanup must be safe
      for all slots, even those that have not executed a Set yet. *)
   List.iter (fun (v : var) -> if managed v.ty then store b v "zeroinitializer") fn.locals;
-  statements b slots { break_to = None; continue_to = None } fn.body;
+  statements b slots [] fn.body;
   if not b.closed then (
     if fn.results = [] then return b slots []
     else finish b "unreachable");

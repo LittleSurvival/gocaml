@@ -1,0 +1,14 @@
+package main
+
+func main() {
+L:
+	for {
+		break L
+	}
+	{
+	L:
+		for {
+			break L
+		}
+	}
+}

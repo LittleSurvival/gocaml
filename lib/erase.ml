@@ -64,8 +64,8 @@ let rec statement = function
   | Switch arms ->
       Switch (List.map (fun (test,body,fall) ->
         Option.map expression test,List.map statement body,fall) arms)
-  | Break -> Break
-  | Continue -> Continue
+  | Break depth -> Break depth
+  | Continue depth -> Continue depth
   | Return rhs -> Return (values rhs)
 
 let func fn =

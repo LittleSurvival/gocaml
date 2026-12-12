@@ -414,8 +414,10 @@ and statement p =
       bump p;
       let values = if is p ";" || is p "}" then [] else expressions p in
       stmt (Return values)
-  | Symbol "break" -> bump p; stmt Break
-  | Symbol "continue" -> bump p; stmt Continue
+  | Symbol (("break" | "continue") as op) ->
+      bump p;
+      let label = match p.token.it with Ident _ -> Some (ident p) | _ -> None in
+      stmt (if op = "break" then Break label else Continue label)
   | Symbol "fallthrough" -> bump p; stmt Fallthrough
   | Symbol "if" -> bump p; stmt (if_stmt p)
   | Symbol "for" ->
@@ -425,7 +427,16 @@ and statement p =
   | Symbol "switch" -> bump p; stmt (switch_stmt p)
   | Symbol (("goto" | "defer" | "go" | "select") as k) ->
       error at "'%s' is not supported" k
-  | _ -> simple_stmt p
+  | _ ->
+      let s = simple_stmt p in
+      match s.it with
+      | Expr {it=Name name;_} when eat p ":" ->
+          (* A semicolon can be omitted before '}', so a trailing label
+             there has an implicit empty statement. Case clauses require
+             a statement or an explicit semicolon after the label. *)
+          let body = if is p "}" then {at=here p;it=Empty} else nested p statement in
+          stmt (Label ({at;it=name},body))
+      | _ -> s
 and if_stmt p =
   let init, tag = header p in
   let cond = match tag with Some e -> e | None -> unexpected p "if condition" in

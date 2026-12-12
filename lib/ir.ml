@@ -69,8 +69,8 @@ type stmt =
   | If of expr * stmt list * stmt list
   | Loop of expr option * stmt list * stmt list (* test, body, post *)
   | Switch of (expr option * stmt list * bool) list (* test or default, body, fallthrough *)
-  | Break
-  | Continue
+  | Break of int (* zero-based depth counting all enclosing loops and switches *)
+  | Continue of int (* same depth convention, but the target must be a loop *)
   | Return of rhs
 type func = {
   name : string;

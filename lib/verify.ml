@@ -142,7 +142,7 @@ let check (p:program) =
       require "element update" (integer t &&
         (if op="<<" || op=">>" then integer b
          else t=b && List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^"])) in
-    let rec block loop breakable = List.iter (function
+    let rec block controls = List.iter (function
       | Fresh v -> var v; require "fresh global" (not v.global); ignore (array v.ty)
       | Assign (targets,values) ->
           let ts = rhs values in
@@ -166,8 +166,9 @@ let check (p:program) =
       | Panic (_,x) ->
           let t = expr x in
           require "panic payload" (ordered t || t=Bool)
-      | If (cond,yes,no) -> test cond; block loop breakable yes; block loop breakable no
-      | Loop (cond,body,post) -> Option.iter test cond; block true true body; block true true post
+      | If (cond,yes,no) -> test cond; block controls yes; block controls no
+      | Loop (cond,body,post) ->
+          Option.iter test cond; block (`Loop::controls) body; block (`Loop::controls) post
       | Switch arms ->
           let default = ref false and n = List.length arms in
           List.iteri (fun i (cond,body,fall) ->
@@ -175,9 +176,9 @@ let check (p:program) =
              | Some x -> test x
              | None -> require "duplicate default" (not !default); default := true);
             require "fallthrough" (not fall || i+1<n);
-            block loop true body) arms
-      | Break -> require "break" breakable
-      | Continue -> require "continue" loop
+            block (`Switch::controls) body) arms
+      | Break n -> require "break" (n >= 0 && List.nth_opt controls n <> None)
+      | Continue n -> require "continue" (n >= 0 && List.nth_opt controls n = Some `Loop)
       | Return values -> require "return" (rhs values=f.results)) in
-    block false false f.body in
+    block [] f.body in
   List.iter verify_function p.funcs

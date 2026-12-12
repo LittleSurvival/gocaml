@@ -76,5 +76,6 @@ fixedbugs/issue6131.go
 fixedbugs/issue61778.go
 fixedbugs/issue61908.go
 fixedbugs/issue62469.go
+fixedbugs/issue7538b.go
 fixedbugs/issue7794.go
 fixedbugs/issue887.go

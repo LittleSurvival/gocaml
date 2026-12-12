@@ -96,35 +96,60 @@ let clean_end body =
   let rec drop = function {it=Empty;_}::xs -> drop xs | xs -> xs in
   drop (List.rev body)
 
-let rec breaks s = match s.it with
-  | Break -> true
-  | Block xs -> List.exists breaks xs
-  | If (_,_,a,b) -> List.exists breaks a || List.exists breaks b
-  | _ -> false
+(* Count every intervening loop/switch. A continue skips switches when
+   selecting its destination but still crosses them in the IR. *)
+let branch c at is_continue label =
+  let rec find depth = function
+    | [] ->
+        (match label with
+         | Some id -> error id.at "invalid %s label %s"
+             (if is_continue then "continue" else "break") id.it
+         | None -> error at "%s" (if is_continue then "continue outside loop"
+                                   else "break outside loop or switch"))
+    | target::rest ->
+        let matches = match label with
+          | Some id -> target.label = Some id.it
+          | None -> true in
+        if matches && (not is_continue || target.loop) then (
+          Option.iter (fun id -> Hashtbl.find c.labels id.it := true) label;
+          if is_continue then I.Continue depth
+          else (Hashtbl.replace c.breaks target.start (); I.Break depth))
+        else find (depth+1) rest in
+  find 0 c.controls
 
-let rec terminates panics body =
-  let terminates = terminates panics in
+let rec terminates c body =
+  let terminates = terminates c in
   match clean_end body with
   | [] -> false
   | s::_ ->
       match s.it with
-      | Return _ | Continue | Break | Fallthrough -> true
-      | Expr e -> Hashtbl.mem panics e.at
+      | Return _ | Fallthrough -> true
+      | Label (_,stmt) -> terminates [stmt]
+      | Expr e -> Hashtbl.mem c.panics e.at
       | Block b -> terminates b
       | If (_,_,a,b) -> terminates a && terminates b
-      | For (_,None,_,body) -> not (List.exists breaks body)
+      | For (_,None,_,_) -> not (Hashtbl.mem c.breaks s.at)
       | Switch (_,_,arms) ->
           List.exists (fun (e,_) -> e=None) arms &&
-          List.for_all (fun (_,body) -> terminates body && not (List.exists breaks body)) arms
+          not (Hashtbl.mem c.breaks s.at) && List.for_all (fun (_,body) -> terminates body) arms
       | _ -> false
 
 let rec statements c xs = List.concat_map (statement c) xs
 and block c xs = scoped c (fun c -> statements c xs)
 and optional c = function None -> [] | Some s -> statement c s
-and statement c s =
+and statement ?label c s =
   let at = s.at in
+  let enter loop = {c with controls={label;start=at;loop} :: c.controls} in
   match s.it with
   | Empty -> []
+  | Label ({it="_";_},stmt) -> statement c stmt
+  | Label (id,stmt) ->
+      if Hashtbl.mem c.labels id.it then error id.at "label %s already defined" id.it;
+      let used = ref false in
+      Hashtbl.add c.labels id.it used;
+      let body = statement ~label:id.it c stmt in
+      if not !used then error id.at "label %s declared and not used" id.it;
+      body
   | Block body -> block c body
   | Decl bs -> List.concat_map (declare c) bs
   | TypeAlias aliases ->
@@ -148,23 +173,19 @@ and statement c s =
       let setup = optional c init in
       let test = condition c cond in
       setup @ [I.If(test,block c yes,block c no)])
-  | For (init,cond,post,body) -> scoped c (fun c ->
+  | For (init,cond,post,body) -> scoped (enter true) (fun c ->
       let setup = optional c init in
       let test = Option.map (condition c) cond in
       (* Since Go 1.22, the next variable is created before post, including
          a continue edge. It initially holds the previous iteration's value. *)
       let rebind = List.filter (function I.Fresh _ -> true | _ -> false) setup in
       let step = rebind @ optional c post in
-      setup @ [I.Loop(test,block {c with in_loop=true} body,step)])
-  | Range (left,op,e,body) -> scoped c (fun c -> range c at left op e body)
-  | Switch (init,tag,arms) -> scoped c (fun c -> switch c at init tag arms)
+      setup @ [I.Loop(test,block c body,step)])
+  | Range (left,op,e,body) -> scoped (enter true) (fun c -> range c at left op e body)
+  | Switch (init,tag,arms) -> scoped (enter false) (fun c -> switch c at init tag arms)
   | Fallthrough -> error at "fallthrough out of place"
-  | Break ->
-      if not (c.in_loop || c.in_switch) then error at "break outside loop or switch";
-      [I.Break]
-  | Continue ->
-      if not c.in_loop then error at "continue outside loop";
-      [I.Continue]
+  | Break id -> [branch c at false id]
+  | Continue id -> [branch c at true id]
 
 and range c at left op e body =
   let limit = expression c e in
@@ -204,7 +225,7 @@ and range c at left op e body =
     | _ -> error at "too many range variables" in
   let prefix = if left=[] then [] else
     assign c at left (op=":=") (Singles (List.map T.runtime values)) in
-  let body = block {c with in_loop=true} body in
+  let body = block c body in
   init @ [set counter (T.zero counter.ty); I.Loop(Some test,prefix @ body,[next])]
 
 and switch c at init tag arms =
@@ -237,5 +258,5 @@ and switch c at init tag arms =
           if i=last then error at "cannot fallthrough final case";
           true,List.rev xs
       | _ -> false,body in
-    test,block {c with in_switch=true} body,falls in
+    test,block c body,falls in
   setup @ [set slot tag; I.Switch (List.mapi arm arms)]
