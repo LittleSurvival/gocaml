@@ -93,6 +93,15 @@ def test(compiler, data, work, coverage):
         verified = run(["opt", "-passes=verify", "-disable-output", ir], work, compiling=True)
         if verified.rc:
             raise RuntimeError(f"invalid IR {verified.summary()}")
+        optimized = work / "optimized.ll"
+        optimized.unlink(missing_ok=True)
+        opt = run([compiler, "-O2", "--emit-llvm", "-o", optimized, path], work,
+                  seconds=5, compiling=True, extra_env={"__AFL_SHM_ID": str(shm_id)})
+        if opt.rc or not optimized.is_file():
+            raise RuntimeError(f"optimized emission failed {opt.summary()}")
+        verified = run(["opt", "-passes=verify", "-disable-output", optimized], work, compiling=True)
+        if verified.rc:
+            raise RuntimeError(f"invalid optimized IR {verified.summary()}")
         reference = build(None, [path], work / "oracle", None)
         if reference.rc:
             raise RuntimeError(f"gocaml emitted IR but Go rejected input {reference.summary()}")

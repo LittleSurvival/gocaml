@@ -11,7 +11,7 @@
 ```sh
 sudo apt-get update
 sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \
-    libuucp-ocaml-dev llvm clang gcc libc6-dev make python3 time
+    libuucp-ocaml-dev llvm clang gcc libc6-dev make python3 time ca-certificates
 make
 ./gocaml -O2 -o /tmp/sieve examples/sieve.go
 /tmp/sieve

@@ -20,6 +20,7 @@ python3 tests/verify.py --suite compile
 python3 tests/verify.py --suite named
 python3 tests/verify.py --suite slices
 python3 tests/verify.py --suite structs
+python3 tests/verify.py --suite methods
 python3 tests/verify.py --filter fuzz/ --slice-fuzz 96 --fuzz 72 --seed 314159 --jobs 6
 python3 tests/survey.py --json /tmp/gocaml-survey.json
 python3 tests/survey.py --negative --json /tmp/gocaml-negative.json
@@ -64,7 +65,7 @@ python3 tests/mutate.py --compiler "$d/default/bin/main.exe" --trials 512 --seed
 python3 tests/mutate.py --compiler "$d/default/bin/main.exe" --deep --trials 512 --seed 20261212
 ```
 
-採用 [OCaml 4.14 的 AFL instrumentation](https://ocaml.org/manual/4.14/afl-fuzz.html) 與 [64 KiB 共用記憶體](https://github.com/ocaml/ocaml/blob/4.14/runtime/afl.c)。保留探索到新 bitmap 位置的樣本，進行詞元替換、插入、刪除與位元翻轉。接受時要求 LLVM verifier 及 Go build 通過，拒絕時要求定位診斷。變異程式不執行。bitmap 可能碰撞，位置數不等於分支覆蓋率。
+採用 [OCaml 4.14 的 AFL instrumentation](https://ocaml.org/manual/4.14/afl-fuzz.html) 與 [64 KiB 共用記憶體](https://github.com/ocaml/ocaml/blob/4.14/runtime/afl.c)。保留探索到新 bitmap 位置的樣本，進行詞元替換、插入、刪除與位元翻轉。接受時要求 -O0 和 -O2 兩種 IR 都通過 LLVM verifier，且 Go build 通過，拒絕時要求定位診斷。變異程式不執行。bitmap 可能碰撞，位置數不等於分支覆蓋率。
 
 `--deep` 擴充具名型別、range、切片、結構與方法的種子。每五輪選一次已成功產生 IR 的樣本，嘗試以同類詞元取代數值、型別、運算子或內建函式，增加語意與後端路徑的探索機會。
 
