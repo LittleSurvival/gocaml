@@ -2,16 +2,32 @@
 
 在 Linux amd64、Python 3.10+、Go 1.22.12、LLVM 18 與已建置的 gocaml 上從專案根目錄執行。使用支援 pidfd 的 Linux 核心。測試工具在獨立暫存目錄限制 CPU、記憶體、檔案與輸出大小，並以 process group 限時終止。它沒有隔離網路或檔案權限，僅供受信任案例使用。
 
+若系統版本較舊，可依[下載頁](https://go.dev/dl/#go1.22.12)在獨立目錄準備參考工具鏈。以下設定限目前的 shell。
+
+```sh
+d=$(mktemp -d)
+curl -fsSL https://go.dev/dl/go1.22.12.linux-amd64.tar.gz -o "$d/go.tgz"
+echo "4fa4f869b0f7fc6bb1eb2660e74657fbf04cdd290b5aef905585c86051b34d43  $d/go.tgz" | sha256sum -c - &&
+    tar -C "$d" -xzf "$d/go.tgz" && export PATH="$d/go/bin:$PATH"
+go version
+```
+
 ## 差分與上游案例
 
 ```sh
-python3 tests/verify.py --suite core --suite challenge --suite semantic --suite official --fuzz 12
+python3 tests/verify.py --suite core --suite challenge --suite semantic --suite official --suite range --fuzz 12
+python3 tests/verify.py --suite compile
+python3 tests/verify.py --suite named
+python3 tests/verify.py --suite slices
 python3 tests/survey.py --json /tmp/gocaml-survey.json
 ```
 
 - `--reference-only` 單獨驗證 Go oracle。`--filter NAME` 篩選案例，`--seed N` 控制整數文法生成。生成式只使用純運算、非零除數，另檢查加零的恆等關係。以 Go 1.22 linux/amd64 的 print 格式與 stderr 作相容性比較，[Go 規格](https://go.dev/ref/spec#Bootstrapping) 容許實作差異。
 - 正例須通過 `--check`、-O0、-O2，並逐位元組比較兩路輸出及退出狀態。反例須同時被 Go build 及 gocaml 拒絕，具有檔名、正行欄號且未產生檔案。訊息文字與位置可因診斷策略不同而有差異。
-- `official` 固定取自 Go 原始碼的 [testdir](https://go.dev/src/cmd/internal/testdir/testdir_test.go)，可用 `GOCAML_GO_TESTDIR` 指到對應版 test/。另執行並比較合併輸出與原版 .out，缺少 .out 時期望空輸出。編譯器提示如 noinline 不作程式碼形狀驗收。
+- `official` 固定取自 Go 原始碼的 [testdir](https://go.dev/src/cmd/internal/testdir/testdir_test.go)，可用 `GOCAML_GO_TESTDIR` 指到對應版 test/。`official-run.txt` 中的 `// run` 會另執行並比較合併輸出與原版 .out，缺少 .out 時期望空輸出。其中 issue12411 與 abi/many_int_input 有 !386、!wasm 條件，僅驗證 linux/amd64 的可觀察行為。noinline、registerparams 等 gc 提示或 dwarf/linedirectives.go 的除錯資訊未驗證。
+- `official/build/` 的 6 項（bug110、bug155、issue5002、issue5841、issue60582、issue64826）上游僅要求 `// build`。本專案對這些可獨立執行的程式額外比較輸出及退出狀態，未將它們計入上游 `// run`。
+- `slices` 對照整數、位元組與布林切片的別名、長度與容量、複製與覆寫。append 需要配置新儲存空間時只檢查結果、長度及與原切片的獨立性，不比較擴充後容量或位址。
+- `compile` 依 `official-compile.txt` 固定檔案執行上游 `// compile` 的 `go tool compile -e -p=p` 並提供 fmt 匯入設定。gocaml 僅執行 `--check`，不列入原生執行數。`named` 另驗證型別定義及別名與對應錯誤。
 - `survey.py` 僅探索 Go 1.22 測試目錄中首行為單純 `// run` 或 `// compile` 且無建置條件的檔案，執行 `--check`，統計第一筆拒絕原因。正常拒絕保留在統計中，逾時、崩潰、未定位失敗會使工具報錯。接受件數不能代表規格覆蓋率。
 - 失敗存於 `tests/failures/`。單檔自有正例另以[差分縮減](https://www.st.cs.uni-saarland.de/dd/)嘗試最多 30 次刪行，每次要求 Go 仍接受、執行正常、失敗階段一致。修復時先確認原因並將重現檔放回對應版本控制的案例目錄。
 

@@ -14,19 +14,9 @@ from runner import ROOT, build, run
 
 HERE = ROOT / "tests"
 # Keep this list explicit so regressions cannot silently remove accepted inputs.
-OFFICIAL = (
-    "helloworld.go", "printbig.go", "fixedbugs/bug000.go", "fixedbugs/bug002.go",
-    "fixedbugs/bug003.go", "fixedbugs/bug004.go", "fixedbugs/bug008.go",
-    "fixedbugs/bug009.go", "fixedbugs/bug013.go", "fixedbugs/bug017.go",
-    "fixedbugs/bug021.go", "fixedbugs/bug024.go", "fixedbugs/bug031.go",
-    "fixedbugs/bug052.go", "fixedbugs/bug053.go", "fixedbugs/bug061.go",
-    "fixedbugs/bug065.go", "fixedbugs/bug128.go",
-    "fixedbugs/bug356.go", "fixedbugs/bug440_32.go", "fixedbugs/bug440_64.go",
-    "fixedbugs/issue10320.go", "fixedbugs/issue20811.go", "fixedbugs/issue21808.go",
-    "fixedbugs/issue64565.go", "fixedbugs/issue64715.go", "fixedbugs/issue66066b.go",
-    "fixedbugs/issue66575.go", "ken/shift.go",
-    "typeparam/issue50417.go", "typeparam/issue50417b.go",
-)
+OFFICIAL = tuple((HERE / "official-run.txt").read_text(encoding="utf8").splitlines())
+BUILD = ("fixedbugs/bug110.go", "fixedbugs/bug155.go", "fixedbugs/issue5002.go",
+         "fixedbugs/issue5841.go", "fixedbugs/issue60582.go", "fixedbugs/issue64826.go")
 DIAG = re.compile(rb"[^\s:]+\.go:[1-9]\d*:[1-9]\d*:")
 
 
@@ -36,6 +26,7 @@ class Case:
     sources: dict[str, bytes]
     invalid: bool = False
     merged: bytes | None = None
+    importcfg: bytes | None = None
 
 
 class Failure(Exception):
@@ -45,19 +36,35 @@ class Failure(Exception):
 
 
 def examples(suite):
-    if suite == "official":
+    if suite in ("official", "compile"):
         env = run(["go", "env", "GOROOT"], ROOT, compiling=True)
         if env.rc:
             raise RuntimeError(env.summary())
         testdir = Path(os.getenv("GOCAML_GO_TESTDIR", Path(os.fsdecode(env.out.strip())) / "test"))
-        for name in OFFICIAL:
+        manifest = OFFICIAL + BUILD
+        if suite == "compile":
+            manifest = (HERE / "official-compile.txt").read_text(encoding="utf8").splitlines()
+            exports = run(["go", "list", "-export", "-f",
+                           "packagefile {{.ImportPath}}={{.Export}}", "fmt"], ROOT, compiling=True)
+            if exports.rc:
+                raise RuntimeError(exports.summary())
+        for name in manifest:
             path = testdir / name
             if not path.is_file():
                 raise SystemExit(f"missing {path}, use the Go 1.22.12 test directory "
                                  "(see GOCAML_GO_TESTDIR in tests/README.md)")
             src = path.read_bytes()
-            if src.splitlines()[0].rstrip() != b"// run":
+            directive = b"// compile" if suite == "compile" else b"// build" if name in BUILD else b"// run"
+            if src.splitlines()[0].rstrip() != directive:
                 raise ValueError(f"unexpected directive in {path}")
+            if suite == "compile":
+                yield Case(f"compile/{name}", {path.name: src}, importcfg=exports.out)
+                continue
+            if name in BUILD:
+                # The upstream recipe requires only a build. We additionally
+                # compare behavior for this reviewed, deterministic subset.
+                yield Case(f"official/build/{name}", {path.name: src})
+                continue
             golden = path.with_suffix(".out")
             yield Case(f"official/{name}", {path.name: src},
                        merged=golden.read_bytes() if golden.exists() else b"")
@@ -107,6 +114,19 @@ def check(case, compiler, work):
         path = work / name
         path.write_bytes(src)
         files.append(path)
+
+    if case.importcfg is not None:
+        cfg = work / "importcfg"
+        cfg.write_bytes(case.importcfg)
+        ref = run(["go", "tool", "compile", "-e", "-p=p", f"-importcfg={cfg}", *files],
+                  work, compiling=True)
+        if ref.rc:
+            raise Failure("reference", f"go tool compile failed {ref.summary()}")
+        if compiler:
+            checked = run([compiler, "--check", *files], work, compiling=True)
+            if checked.rc:
+                raise Failure("check", checked.summary())
+        return
 
     def execute(exe):
         result = run([exe], work)
@@ -197,7 +217,9 @@ def verify(arg):
                 (saved / name).write_bytes(src)
             (saved / "failure.txt").write_text(f"{case.name}\n{error}\n", encoding="utf8")
             if (shrink and isinstance(error, Failure) and error.kind != "reference"
-                    and not case.invalid and case.merged is None and len(case.sources) == 1):
+                    and not case.invalid and not case.name.startswith("official/")
+                    and case.merged is None and case.importcfg is None
+                    and len(case.sources) == 1):
                 reduced = reduce_lines(case, compiler, work, error)
                 (saved / "reduced.go").write_bytes(reduced)
             return case.name, f"{error} (see {saved.relative_to(ROOT)})"
@@ -208,7 +230,8 @@ def main():
     parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--suite", action="append",
-                        choices=("core", "official", "challenge", "semantic", "range", "named"))
+                        choices=("core", "official", "challenge", "semantic", "range", "named", "compile",
+                                 "slices"))
     parser.add_argument("--filter", default="", help="substring in case path")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1729)
@@ -236,7 +259,10 @@ def main():
         for name, error in pool.map(verify, tasks):
             failed += error is not None
             print(f"FAIL {name}: {error}" if error else f"PASS {name}", flush=True)
-    print(f"{'reference only' if compiler is None else 'Go vs -O0/-O2'}: "
+    mode = "Go vs -O0/-O2"
+    if any(case.importcfg is not None for case in cases):
+        mode = "Go vs --check" if all(c.importcfg is not None for c in cases) else "mixed checks"
+    print(f"{'reference only' if compiler is None else mode}: "
           f"{len(tasks) - failed} passed, {failed} failed")
     return int(bool(failed))
 

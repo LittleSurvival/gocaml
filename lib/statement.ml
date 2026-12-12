@@ -27,7 +27,7 @@ let destination ?(read=false) c e =
   match (strip e).it with
   | Index (base,index) ->
       let v = Option.get (target ~read:true c base) in
-      (match v.ty with
+      (match I.underlying v.ty with
        | I.Array (_,ty) ->
            let indexed = T.index e.at (T.runtime (load v)) (expression c index) in
            (match indexed.form with
@@ -69,7 +69,10 @@ let update c e op rhs =
       | _ -> assert false
 
 let set var value = I.Set([Some var],I.Values [value])
-let condition c e = Term.assign e.at I.Bool (expression c e)
+let condition c e =
+  let t = expression c e in
+  if I.underlying t.kind<>I.Bool then error e.at "non-boolean condition";
+  T.default e.at t
 let clean_end body =
   let rec drop = function {it=Empty;_}::xs -> drop xs | xs -> xs in
   drop (List.rev body)
@@ -80,12 +83,14 @@ let rec breaks s = match s.it with
   | If (_,_,a,b) -> List.exists breaks a || List.exists breaks b
   | _ -> false
 
-let rec terminates body =
+let rec terminates panics body =
+  let terminates = terminates panics in
   match clean_end body with
   | [] -> false
   | s::_ ->
       match s.it with
       | Return _ | Continue | Break | Fallthrough -> true
+      | Expr e -> Hashtbl.mem panics e.at
       | Block b -> terminates b
       | If (_,_,a,b) -> terminates a && terminates b
       | For (_,None,_,body) -> not (List.exists breaks body)
@@ -141,8 +146,8 @@ and statement c s =
 
 and range c at left op e body =
   let limit = expression c e in
-  let string = limit.kind = I.String in
-  let array = match limit.kind with I.Array (_,t) -> Some t | _ -> None in
+  let string = I.underlying limit.kind = I.String in
+  let array = match I.underlying limit.kind with I.Array (_,t) -> Some t | _ -> None in
   let indexed = string || array<>None in
   if not (indexed || I.integer limit.kind) then error at "cannot range over %s" (T.name limit.kind);
   let ty = match left,op with
@@ -157,7 +162,7 @@ and range c at left op e body =
     | [] | [_] | [_;{it=Name "_";_}] -> array<>None && not (T.contains_call source)
     | _ -> false in
   let init = if omit then [] else [set bound source] in
-  let last = match ty with
+  let last = match I.underlying ty with
     | I.Array(n,_) -> T.plain I.Int (I.Number (Z.of_int n))
     | I.String -> {I.ty=I.Int; op=I.Len x}
     | _ -> x in
@@ -188,7 +193,7 @@ and switch c at init tag arms =
   let equal e =
     let value = T.assign e.at tag.ty (expression c e) in
     (match value.op with
-     | I.Const v when tag.ty <> I.Bool ->
+     | I.Const v when I.underlying tag.ty <> I.Bool ->
          if Hashtbl.mem constants v then error e.at "duplicate case";
          Hashtbl.add constants v ()
      | _ -> ());

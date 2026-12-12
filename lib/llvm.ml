@@ -8,6 +8,7 @@ let prelude = {|target triple = "x86_64-pc-linux-gnu"
 %str = type { ptr, i64 }
 declare void @gc_negshift() noreturn
 declare void @gc_divzero() noreturn
+declare void @gc_panic_exit() noreturn
 declare void @gc_bounds(i64, i64, i32) noreturn
 declare void @gc_retain(ptr)
 declare void @gc_release(ptr)
@@ -35,6 +36,7 @@ entry:
 |}
 
 let rec llvm_type = function
+  | Defined _ -> invalid_arg "defined type reached LLVM lowering"
   | Array (n, elem) -> sprintf "[%d x %s]" n (llvm_type elem)
   | Bool -> "i1"
   | String -> "%str"
@@ -286,6 +288,9 @@ let assign b destinations vs =
   ) destinations vs
 
 let rec expression b expr =
+  (match expr.ty with
+   | Defined _ | Array (_, Defined _) -> invalid_arg "defined expression reached LLVM lowering"
+   | _ -> ());
   match expr.op with
   | Const (Number z) -> Z.to_string z
   | Const (Boolean v) -> string_of_bool v
@@ -507,6 +512,18 @@ let rec statements b slots targets stmts =
         assign b destinations vs
     | Invoke (name, args, tys) -> List.iter (release b) (values b (Multi (name, args, tys)))
     | Output (printer, args) -> output b printer args
+    | Panic (name, x) ->
+        let prefix, suffix = match name with
+          | None -> "panic: ", "\n"
+          | Some t when x.ty = String -> "panic: " ^ t ^ "(\"", "\")\n"
+          | Some t -> "panic: " ^ t ^ "(", ")\n"
+        in
+        let bytes s = {ty=String; op=Const (Bytes s)} in
+        (* Output evaluates all inputs before emitting any bytes. This matters
+           for nested calls and for an argument that itself panics. *)
+        output b Print [bytes prefix; x; bytes suffix];
+        instr b "call void @gc_panic_exit()";
+        finish b "unreachable"
     | If (test, yes, no) ->
         let cond = expression b test in
         let left = fresh b "then" and right = fresh b "else" and join = fresh b "end" in

@@ -43,9 +43,16 @@ let () =
    | _ -> failwith "array literals and keys");
   let f = parse "package p\ntype (A = [2]int; X = int)\ntype Y = X\nvar a = A{0: 1, 2}" in
   (match f.aliases, f.globals with
-   | [_,Array _;_,Named _;_,Named _],
+   | [_,true,Array _;_,true,Named _;_,true,Named _],
      [{values=[{it=NamedLit ({it="A";_},[Some _,_;None,_]);_}];_}] -> ()
    | _ -> failwith "package aliases");
+  let f = parse "package p\ntype (A [2]byte; B = A; S string)\ntype T (S)" in
+  (match f.aliases with
+   | [_,false,Array _;_,true,Named _;_,false,Named _;_,false,Named _] -> ()
+   | _ -> failwith "defined and aliased types");
+  (match statements "type (S string; T = S); var s T" with
+   | [{it=TypeAlias [_,false,Named _;_,true,Named _];_}; {it=Decl [_];_}] -> ()
+   | _ -> failwith "local defined type");
   (match statements "type X = A; x := X{3,5}; if x == (X{3,5}) { f(X{}) }" with
    | [{it=TypeAlias [_];_};_;{it=If _;_}] -> ()
    | _ -> failwith "local aliases");
@@ -118,7 +125,7 @@ let () =
       "package p\nvar a = [1]int{1\n}"; "package p\nvar a = [1]int{0:}";
       "package p\nvar a = [2]int{,,}"; "package p\nvar a = [2]{}";
       "package p\nvar a = [2]int{1 2}"; "package p\nvar a = [2]int";
-      "package p\ntype X ="; "package p\ntype (A=B B=int)";
+      "package p\ntype X"; "package p\ntype X ="; "package p\ntype (A=B B=int)";
       "package p\nfunc f(){if x == A{} {}}"; "package p\nfunc f(){for range A{} {}}";
       "package p\nvar x = s[]"; "package p\nvar x = s[a,b]";
       "package p\nvar x = s[::b]"; "package p\nvar x = s[a:b:c]";

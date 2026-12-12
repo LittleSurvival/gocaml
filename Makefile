@@ -1,3 +1,8 @@
+GO122 ?= $(HOME)/sdk/go1.22.12/bin
+ifneq ($(wildcard $(GO122)/go),)
+export PATH := $(GO122):$(PATH)
+endif
+
 .PHONY: all test check clean bench
 all:
 	dune build bin/main.exe
@@ -8,7 +13,8 @@ check: all
 	dune runtest
 	python3 integration/cli.py
 	sh tests_frontend/differential.sh
-	python3 tests/verify.py --suite core --suite official --suite challenge --suite semantic --fuzz 12
+	python3 tests/verify.py --suite compile
+	python3 tests/verify.py --suite core --suite official --suite challenge --suite semantic --suite named --suite range --fuzz 12
 
 test: check
 	python3 tests_backend/check.py --sanitize-runtime

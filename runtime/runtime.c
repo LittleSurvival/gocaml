@@ -19,6 +19,7 @@ static _Noreturn void panic(const char *message) {
 
 _Noreturn void gc_divzero(void) { panic("integer divide by zero"); }
 _Noreturn void gc_negshift(void) { panic("negative shift amount"); }
+_Noreturn void gc_panic_exit(void) { exit(2); }
 
 _Noreturn void gc_bounds(uint64_t index, uint64_t size, int32_t is_signed) {
     if (is_signed && index > INT64_MAX) {

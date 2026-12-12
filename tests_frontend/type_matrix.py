@@ -1,0 +1,128 @@
+"""Compare Go 1.22 go/types and gocaml acceptance, including an IR check.
+
+Run from the project root with Python 3.10+ and Go 1.22.12 on PATH.
+No generated program is executed. Earlier 1.22 releases have integer-range
+differences, reported as failures here. See tests/README.md.
+"""
+from itertools import product
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ("package p; var n int; var i int32; var s string; var b bool; var u byte; var w uint; "
+           "func pair()(int,int){ return 0,0 }; func q(x int, y int) {}; func f(){ %s }")
+NUMBERS = ("1", "-1", "256", "1<<63", "1<<64", "'a'", "'a'<<32", "n", "i", "w", "u",
+           "1<<n", "'a'<<n", "-1<<n", "1<<63<<n", "1<<62<<n", "1<<u", "^u", "0",
+           "int8(-1)", "uint8(1)")
+
+
+def scalars():
+    xs = NUMBERS + ("b", "s", "true", "1==1", "1<n", '"a"', '"ab"[:1]', "s[0]")
+    for a, op, b in product(xs, "<< >> < == != / & && + &^ || %".split(), xs):
+        yield f"_={a} {op} {b}"
+    for func, a, b in product(("min", "max"), xs, xs):
+        yield f"_={func}({a},{b})"
+    for func, a in product("int uint bool string int8 int32 int64 min max len".split(), xs):
+        yield f"_={func}({a})"
+    for a, b in product(xs, xs):
+        yield f"switch {a} {{case {b}:}}"
+        yield f"_=s[{a}:{b}]"
+    for dst, bound in product("u _ n w i b s".split(), xs):
+        yield f"for {dst} = range {bound} {{}}"
+
+
+def arrays():
+    nums = NUMBERS + ("s[0]", "s[1]", '"a"[0]', "len(s)", 'len("a")', "min(n)",
+                      "max(0,n)", "min(1,n,0)", "min(pair())", "cap([1]int{})", "len([1]int{0})")
+    values = ("[1]int{1}", "[...]int{1}", "[...]int{}", "[0]bool{}", "[1]int{n}", "[1]byte{0}",
+              "[1]int{min(1,n)}", "[1]int{min(n)}", "[1]int{min(pair())}", "[1]int{max(1,n,0)}",
+              "[1]int{len(s)}", "[1]byte{s[0]}", "[1]byte{min(s[0],1)}", "[1]int{1/n}",
+              "[1]bool{b}", "[1]int{len([1]int{n})}")
+    for a, i in product(values, nums):
+        yield f"_={a}[{i}]"
+    for i in nums:
+        yield f"var z [{i}]int; _=z"
+        yield f"var z [2]int; z[{i}] += 1"
+        yield f"var z [2]int; z[{i}] <<= 1"
+    for i, j in product(nums, nums):
+        yield f"var z [2]int; z[{i}] = {j}"
+    for lhs, func, a in product(("_", "const k"), ("len", "cap"), values):
+        yield f"{lhs}={func}({a})"
+    for lhs, a in product("n _ n,_ n,n n,u n,b".split(), values):
+        yield f"for {lhs} = range {a} {{}}"
+    operands = NUMBERS + ("min(n)", "min(pair())")
+    for ty, func, a, b in product(("int8", "int32", "uint", "int"), ("min", "max"),
+                                   operands, operands):
+        yield f"var t {ty}; t = {func}({a},{b}); _=t"
+
+
+def named():
+    # Both aliases and defined types can be used in nested scopes.
+    setup = ("type (X int; Y int; Z = X; S string; B bool; T [1]int; V [1]int; W [1]X); "
+             "var x X; var y Y; var z Z; var str S; var flag B; var a T; var d V; var g W; "
+             "_,_,_,_,_,_,_,_=x,y,z,str,flag,a,d,g; ")
+    values = ("1", "true", '"a"', "s", "n", "x", "y", "z", "str", "flag", "a", "d", "g",
+              "n<1", "1<<n", "X(1)", "Y(1)", "Z(2)", 'S("ab")', "B(true)",
+              "T{1}", "V{1}", "W{1}", "[1]int{1}", "[1]X{1}", "str[:]", "a[0]", "g[0]")
+    for x, op, y in product(values, ("+", "==", "<", "&&", "<<"), values):
+        yield setup + f"_={x} {op} {y}"
+    for dst, x in product("x y z str flag a d g n s b".split(), values):
+        yield setup + f"{dst} = {x}"
+        yield setup + f"switch {dst} {{ case {x}: }}"
+    for typ, x in product("X Y Z B S T V W int string bool".split(), values):
+        yield setup + f"_={typ}({x})"
+    for x in values:
+        yield setup + f"if ({x}) {{}}"
+        yield setup + f"switch {{ case {x}: }}"
+        yield setup + f"for range ({x}) {{}}"
+    yield "type A = A"
+    yield "type A A"
+    yield "type A [1]A"
+    yield "type (A = B; B = A)"
+    yield "type A int; {type A = A}"
+    yield "type A int; {type A int; var y A; _=y}"
+    yield "type A int; var x A; {type A int; var y A=x; _=y}"
+    yield "type A int; type B A; var x B; var y A=x; _=y"
+    yield "type A int; type B A; var x B; var y A=A(x); _=y"
+    yield "type A [0]int; var a A; switch a { case [0]int{}: }"
+    yield "type T bool; var x T = 2 < n; if !x {}"
+    yield "type T bool; var x T = 2 < n && true; if x {}"
+    yield "type T bool; var x T = !(2 < n); if x {}"
+
+
+def run(command, source):
+    result = subprocess.run(command, cwd=ROOT, input=source, check=True,
+                            stdout=subprocess.PIPE, timeout=120, encoding="utf-8")
+    return result.stdout.splitlines()
+
+
+def compare(cases):
+    source = "".join(PACKAGE % case + "\n" for case in cases)
+    ref = run(["go", "run", "tests_frontend/types_ref.go"], source)
+    actual = run(["dune", "exec", "tests_frontend/type_check.exe"], source)
+    accepted = rejected = unsupported = conflicts = failures = 0
+    for case, go, ocaml in zip(cases, ref, actual, strict=True):
+        if go == ocaml == "ok":
+            accepted += 1
+        elif go.startswith('"') and ": error: " in ocaml:
+            rejected += 1
+        elif go == "ok:large-array" and ": error: array exceeds limit of 4096 elements" in ocaml:
+            unsupported += 1
+            print("UNSUPPORTED", case, ocaml)
+        elif go == "ok:noninteger-shift" and ": error: shift requires integer operands" in ocaml:
+            conflicts += 1
+            if conflicts == 1:
+                print("GO/TYPES CONFLICT (typed noninteger shift count)", case, ocaml)
+        else:
+            if failures < 20:
+                print("FAIL", PACKAGE % case, "\n  go/types", go, "\n  gocaml", ocaml)
+            failures += 1
+    print(f"type checks={len(cases)} accepted={accepted} rejected={rejected} "
+          f"unsupported={unsupported} reference_conflicts={conflicts} failures={failures}")
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    subprocess.run(["go", "version"], check=True)
+    compare([*scalars(), *arrays(), *named()])

@@ -18,7 +18,7 @@ and expr_kind =
   | NamedLit of ident * (expr option * expr) list
   | Paren of expr
 
-type alias = ident * typ
+type alias = ident * bool * typ (* true for = aliases, false for defined types *)
 
 type binding = {
   names : ident list;

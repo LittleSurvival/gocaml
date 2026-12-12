@@ -9,7 +9,9 @@ let array = function
   | Array (size,ty) when size>=0 && size<=4096 && (integer ty || ty=Bool) -> size,ty
   | _ -> failwith "invalid IR: array type"
 let check (p:program) =
-  let validate = function Array _ as t -> ignore (array t) | _ -> () in
+  let validate ty =
+    require "defined type after erasure" (ty=representation ty);
+    match ty with Array _ -> ignore (array ty) | _ -> () in
   let funcs = Hashtbl.create 64 and ids = Hashtbl.create 128 in
   let register global v =
     require "storage class" (v.global = global);
@@ -28,6 +30,7 @@ let check (p:program) =
       require "unbound variable" (Hashtbl.find_opt ids v.id = Some v &&
                                  (v.global || Hashtbl.mem locals v.id)) in
     let rec expr e =
+      validate e.ty;
       let same x = require "operand type" (expr x=e.ty) in
       let int x = require "integer operand" (integer (expr x)) in
       let string x = require "string operand" (expr x=String) in
@@ -111,6 +114,9 @@ let check (p:program) =
             var v; require "store" (v.ty=ty)) v) vs ts
       | Invoke (name,args,ts) -> call name args ts
       | Output (_,xs) -> List.iter (fun e -> ignore (expr e)) xs
+      | Panic (_,x) ->
+          let t = expr x in
+          require "panic payload" (ordered t || t=Bool)
       | If (cond,yes,no) -> test cond; block loop breakable yes; block loop breakable no
       | Loop (cond,body,post) -> Option.iter test cond; block true true body; block true true post
       | Switch arms ->

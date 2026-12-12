@@ -21,7 +21,8 @@ type context = {
   results : I.typ list;
   named : (ident * I.var) list;
   in_loop : bool;
-  in_switch : bool
+  in_switch : bool;
+  panics : (loc,unit) Hashtbl.t
 }
 
 let new_scope () = Hashtbl.create 16

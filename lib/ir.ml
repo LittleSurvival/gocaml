@@ -1,10 +1,22 @@
-type typ = Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr | Bool | String | Array of int * typ
-let width = function
+type typ = Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr | Bool | String
+  | Array of int * typ
+  | Defined of int * string * typ
+
+let rec underlying = function Defined (_,_,ty) -> underlying ty | ty -> ty
+
+let rec representation ty = match underlying ty with
+  | Array (n,elem) -> Array (n,representation elem)
+  | t -> t
+
+let width ty = match underlying ty with
   | Int8 | Uint8 -> 8 | Int16 | Uint16 -> 16 | Int32 | Uint32 -> 32
   | Int | Uint | Int64 | Uint64 | Uintptr -> 64
+  | Defined _ -> assert false
   | Bool | String | Array _ -> invalid_arg "non-integer width"
-let signed = function Int | Int8 | Int16 | Int32 | Int64 -> true | _ -> false
-let integer = function Bool | String | Array _ -> false | _ -> true
+let signed ty = match underlying ty with Int | Int8 | Int16 | Int32 | Int64 -> true | _ -> false
+let integer ty = match underlying ty with
+  | Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr -> true
+  | _ -> false
 
 type var = { id : int; ty : typ; global : bool }
 type value = Number of Z.t | Boolean of bool | Bytes of string
@@ -32,6 +44,7 @@ type stmt =
   | Set of var option list * rhs (* None discards, all evaluated before stores *)
   | Invoke of string * expr list * typ list (* discard results *)
   | Output of printer * expr list
+  | Panic of string option * expr (* optional qualified display name survives erasure *)
   | If of expr * stmt list * stmt list
   | Loop of expr option * stmt list * stmt list (* test, body, post *)
   | Switch of (expr option * stmt list * bool) list (* test or default, body, fallthrough *)

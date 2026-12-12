@@ -95,7 +95,7 @@ let compile () =
         List.iter (fun (at,msg) -> prerr_endline (Diagnostic.format at msg)) diagnostics;
         None) (List.rev !files) in
   if !errors then exit 1;
-  let program = Sema.compile ~executable:(!mode<>Check) inputs in
+  let program = Sema.compile ~executable:(!mode<>Check) inputs |> Erase.program in
   Verify.check program;
   if !mode<>Check then emit program
 

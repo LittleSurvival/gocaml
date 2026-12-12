@@ -4,7 +4,10 @@ open Scope
 module T = Term
 
 type group = Singles of T.t list | Tuple of string * I.expr list * I.typ list
-type call = Conversion of T.t | Apply of signature * I.expr list | Print of I.printer * I.expr list
+type call =
+  | Conversion of T.t
+  | Apply of signature * I.expr list
+  | Effect of I.stmt
 
 let kinds = function Singles xs -> List.map (fun t -> t.T.kind) xs | Tuple (_,_,ts) -> ts
 let coerce at targets values =
@@ -12,7 +15,7 @@ let coerce at targets values =
   match values with
   | Singles xs -> I.Values (List.map2 (T.assign at) targets xs)
   | Tuple (fn,args,tys) ->
-      if targets <> tys then error at "incompatible multi-value assignment";
+      if not (List.for_all2 T.assignable targets tys) then error at "incompatible multi-value assignment";
       I.Multi(fn,args,tys)
 
 (* A multi-result call can occupy the entire argument list. Evaluate it
@@ -48,8 +51,9 @@ let rec expression c e =
       let n = Option.map (dimension c) size in
       literal c at n (declared_type c elem) items
   | NamedLit (id,items) ->
-      (match named_type c id with
-       | I.Array(n,t) -> literal c at (Some n) t items
+      let ty = named_type c id in
+      (match I.underlying ty with
+       | I.Array(n,t) -> T.convert at ty (literal c at (Some n) t items)
        | _ -> error at "invalid composite literal type")
   | Paren e -> expression c e
   | Unary (op,x) -> T.unary at op (expression c x)
@@ -73,11 +77,11 @@ and declared_type c = function
   | Named id -> named_type c id
   | Array (size,elem) ->
       let ty = declared_type c elem in
-      if not (I.integer ty || ty=I.Bool) then error size.at "unsupported array element type";
+      if not (I.integer ty || I.underlying ty=I.Bool) then error size.at "unsupported array element type";
       I.Array(dimension c size,ty)
 
 and literal c at size elem items =
-  if not (I.integer elem || elem=I.Bool) then error at "unsupported array element type";
+  if not (I.integer elem || I.underlying elem=I.Bool) then error at "unsupported array element type";
   let next = ref 0 and maximum = ref 0 and used = Hashtbl.create 8 in
   let item (key,value) =
     let pos = match key with None -> !next | Some e -> dimension c e in
@@ -112,9 +116,9 @@ and call c fn args =
   let print p =
     let g = group c args in
     if (p=I.Print || p=I.Println) &&
-       List.exists (function I.Array _ -> true | _ -> false) (kinds g)
+       List.exists (fun t -> match I.underlying t with I.Array _ -> true | _ -> false) (kinds g)
     then error at "builtin print cannot print arrays";
-    Print(p,unpack c at (kinds g) g) in
+    Effect (I.Output(p,unpack c at (kinds g) g)) in
   match (strip fn).it with
   | Name name ->
       (match resolve c at name with
@@ -126,7 +130,7 @@ and call c fn args =
            | "len" -> Conversion (T.length at (one ()))
            | "cap" ->
                let x = one () in
-               (match x.kind with
+               (match I.underlying x.kind with
                 | I.Array _ -> Conversion (T.length at x)
                 | _ -> error at "cap requires an array")
            | "min" | "max" ->
@@ -136,7 +140,7 @@ and call c fn args =
                (match xs with
                 | [] -> error at "%s requires an argument" name
                 | x::rest ->
-                    if not (I.integer x.kind || x.kind=I.String) then
+                    if not (I.integer x.kind || I.underlying x.kind=I.String) then
                       error at "unordered argument to %s" name;
                     let result = List.fold_left (T.binary at name) x rest in
                     (* An earlier extremum can eliminate a constant whose
@@ -151,6 +155,15 @@ and call c fn args =
                     else Conversion result)
            | "print" -> print I.Print
            | "println" -> print I.Println
+           | "panic" ->
+               let x = T.default at (one ()) in
+               (match I.underlying x.ty with
+                | I.Array _ -> error at "panic with array argument is unsupported"
+                | _ -> ());
+               let name = match x.ty with
+                 | I.Defined(_,name,_) -> Some ("main." ^ name)
+                 | _ -> None in
+               Effect (I.Panic(name,x))
            | _ ->
                match List.assoc_opt name T.types with
                | None -> error at "undefined or unsupported function %s" name
@@ -166,8 +179,12 @@ and call c fn args =
        | _ -> error id.at "%s is not an imported package" id.it)
   | _ -> error at "unsupported call target"
 
-let alias c scope (id,t) =
-  let binding = lazy (Alias (declared_type c t)) in
+let alias c scope (id,is_alias,t) =
+  incr c.serial;
+  let key = !(c.serial) in
+  let binding = lazy (
+    let ty = declared_type c t in
+    Alias (if is_alias then ty else I.Defined(key,id.it,I.underlying ty))) in
   define scope id binding;
   binding
 
@@ -176,7 +193,9 @@ let invoke c e =
   | Call (f,args) ->
       (match call c f args with
        | Apply (sg,args) -> I.Invoke(sg.symbol,args,sg.outputs)
-       | Print (p,args) -> I.Output(p,args)
+       | Effect stmt ->
+           (match stmt with I.Panic _ -> Hashtbl.replace c.panics e.at () | _ -> ());
+           stmt
        | Conversion _ -> error e.at "expression value is unused")
   | _ -> error e.at "expected a function call"
 

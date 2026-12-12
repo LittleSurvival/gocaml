@@ -13,14 +13,15 @@ let types = [
   "rune",Int32; "byte",Uint8
 ]
 let rec name = function
+  | Defined (_,id,_) -> id
   | Array (n,t) -> Printf.sprintf "[%d]%s" n (name t)
   | ty -> fst (List.find (fun (_,t) -> t = ty) types)
 let plain ty v = { ty; op = Const v }
-let zero = function
-  | String -> plain String (Bytes "")
-  | Bool -> plain Bool (Boolean false)
-  | Array _ as ty -> {ty; op=Literal []}
-  | t -> plain t (Number Z.zero)
+let zero ty = match underlying ty with
+  | String -> plain ty (Bytes "")
+  | Bool -> plain ty (Boolean false)
+  | Array _ -> {ty; op=Literal []}
+  | _ -> plain ty (Number Z.zero)
 let runtime (e:expr) = { kind=e.ty; untyped=false; form=Runtime e }
 let raw kind v = { kind; untyped=true; form=Known v }
 let num n = raw Int (Number n)
@@ -38,28 +39,38 @@ let constant at kind untyped v =
   check at kind untyped v;
   {kind; untyped; form=Known v}
 
+(* All supported scalar types, including the predeclared ones, are named.
+   An array can have an unnamed type even if its element type is named. *)
+let assignable a b =
+  a=b || (underlying a=underlying b &&
+           match a,b with Array _,_ | _,Array _ -> true | _ -> false)
+
+let compatible ty t =
+  assignable ty t.kind ||
+  (t.untyped && (underlying ty=underlying t.kind || integer ty && integer t.kind))
+
 let assign at ty t =
-  if ty <> t.kind && not (t.untyped && integer ty && integer t.kind) then
+  if not (compatible ty t) then
     error at "cannot use %s as %s" (name t.kind) (name ty);
   match t.form with
-  | Runtime e -> e
+  | Runtime e -> if e.ty=ty then e else {ty; op=Convert e}
   | Deferred f -> f ty
   | Known v -> check at ty false v; plain ty v
 let default at t = assign at t.kind t
 let convert at ty t =
-  if ty = t.kind || (integer ty && integer t.kind) then
+  if underlying ty = underlying t.kind || (integer ty && integer t.kind) then
     match t.form with
     | Known v -> constant at ty false v
     | Deferred _ -> runtime (assign at ty t)
     | Runtime e -> runtime {ty; op=Convert e}
-  else if ty = String && integer t.kind then
+  else if underlying ty = String && integer t.kind then
     match t.form with
     | Known (Number n) ->
         let c = if Z.fits_int n && Uchar.is_valid (Z.to_int n)
           then Uchar.of_int (Z.to_int n) else Uchar.rep in
         let b = Buffer.create 4 in
         Buffer.add_utf_8_uchar b c;
-        constant at String false (Bytes (Buffer.contents b))
+        constant at ty false (Bytes (Buffer.contents b))
     | Deferred _ -> error at "shifted operand cannot have type string"
     | _ -> runtime {ty; op=Convert (default at t)}
   else error at "cannot convert %s to %s" (name t.kind) (name ty)
@@ -68,7 +79,7 @@ let delayed kind untyped f =
   if untyped then {kind; untyped; form=Deferred f} else runtime (f kind)
 
 let unary at op x =
-  if (op = "!" && x.kind <> Bool) ||
+  if (op = "!" && underlying x.kind <> Bool) ||
      (op <> "!" && not (integer x.kind && List.mem op ["+";"-";"^"])) then
     error at "operator %s not defined for %s" op (name x.kind);
   match x.form with
@@ -78,7 +89,7 @@ let unary at op x =
         | _ when x.untyped || signed x.kind -> Z.lognot n
         | _ -> Z.logxor n (Z.pred (Z.shift_left Z.one (width x.kind))) in
       constant at x.kind x.untyped (Number value)
-  | Known (Boolean b) -> constant at Bool x.untyped (Boolean (not b))
+  | Known (Boolean b) -> constant at x.kind x.untyped (Boolean (not b))
   | _ -> delayed x.kind x.untyped (fun ty -> {ty; op=Unary(op,assign at ty x)})
 
 let shift at op a b =
@@ -126,11 +137,12 @@ let binary at op a b =
   if op = "<<" || op = ">>" then shift at op a b else (
     let untyped = a.untyped && b.untyped in
     let kind =
-      if a.kind = b.kind then a.kind
-      else if not (integer a.kind && integer b.kind) || not (a.untyped || b.untyped)
-      then error at "mismatched types %s and %s" (name a.kind) (name b.kind)
-      else if untyped then Int32 else if a.untyped then b.kind else a.kind in
-    let valid = match kind with
+      if assignable a.kind b.kind then a.kind
+      else if untyped && integer a.kind && integer b.kind then Int32
+      else if compatible a.kind b then a.kind
+      else if compatible b.kind a then b.kind
+      else error at "mismatched types %s and %s" (name a.kind) (name b.kind) in
+    let valid = match underlying kind with
       | Array _ -> op="==" || op="!="
       | Bool -> List.mem op ["&&";"||";"==";"!="]
       | String -> comparison op || List.mem op ["+";"min";"max"]
@@ -149,7 +161,7 @@ let binary at op a b =
          | _ -> ());
         constant at (if cmp then Bool else kind) (untyped || cmp) (eval op x y)
     | _ ->
-        delayed (if cmp then Bool else kind) (untyped && not cmp) (fun ty ->
+        delayed (if cmp then Bool else kind) (untyped || cmp) (fun ty ->
           let arg = if cmp then kind else ty in
           {ty; op=Binary(op,assign at arg a,assign at arg b)}))
 
@@ -169,14 +181,14 @@ let rec contains_call x =
 
 let length at s =
   let size n = constant at Int false (Number (Z.of_int n)) in
-  match s.kind,s.form with
+  match underlying s.kind,s.form with
   | String, Known (Bytes x) -> size (String.length x)
   | Array (n,_),Runtime e when not (contains_call e) -> size n
   | (Array _|String),_ -> runtime {ty=Int; op=Len (default at s)}
   | _ -> error at "len unsupported for %s" (name s.kind)
 
 let index at s i =
-  let ty = match s.kind with
+  let ty = match underlying s.kind with
     | String -> Uint8 | Array (_,t) -> t
     | _ -> error at "invalid index operation" in
   if not (integer i.kind) then error at "index must be an integer";
@@ -184,7 +196,7 @@ let index at s i =
   (match idx.op with
    | Const (Number n) ->
        if Z.sign n < 0 || not (in_range Int n) then error at "invalid constant index";
-       (match s.kind,s.form with
+       (match underlying s.kind,s.form with
         | Array (count,_),_ when Z.geq n (Z.of_int count) -> error at "array index out of bounds"
         | _,Known (Bytes b) when Z.geq n (Z.of_int (String.length b)) -> error at "index out of bounds"
         | _ -> ())
@@ -192,7 +204,7 @@ let index at s i =
   runtime {ty; op=Index(default at s,idx)}
 
 let slice at s lo hi =
-  if s.kind <> String then error at "only string slicing is supported";
+  if underlying s.kind <> String then error at "only string slicing is supported";
   let bound t =
     if not (integer t.kind) then error at "slice index must be an integer";
     let i = if t.untyped && is_constant t then assign at Int t else default at t in
@@ -210,4 +222,4 @@ let slice at s lo hi =
    | Some {op=Const (Number a);_},Some {op=Const (Number b);_} when Z.gt a b ->
        error at "invalid slice bounds"
    | _ -> ());
-  runtime {ty=String; op=Slice(default at s,lo,hi)}
+  runtime {ty=s.kind; op=Slice(default at s,lo,hi)}

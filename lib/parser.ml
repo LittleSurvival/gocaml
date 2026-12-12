@@ -243,9 +243,8 @@ let aliases p =
   need p "type";
   group p (fun _ _ ->
     let name = ident p in
-    if not (eat p "=") then
-      error (here p) "defined types are not supported; expected '=' in a type alias";
-    name, parse_type p)
+    let alias = eat p "=" in
+    name, alias, parse_type p)
 
 let declarations p =
   let const = eat p "const" in

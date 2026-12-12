@@ -76,7 +76,7 @@ let compile_function c fn sg =
   let setup = List.map (fun (_,v) -> Statement.set v (Term.zero v.I.ty)) named in
   let body = Statement.statements {c with named} fn.body in
   check_used (current c);
-  if sg.outputs <> [] && not (Statement.terminates fn.body) then
+  if sg.outputs <> [] && not (Statement.terminates c.panics fn.body) then
     error fn.name.at "missing return in %s" fn.name.it;
   { I.name=sg.symbol; params; results=sg.outputs; locals=List.rev !(c.locals);
     body=setup @ body }, !(c.deps)
@@ -96,8 +96,9 @@ let compile ~executable files =
       if id.it="init" then error id.at "cannot import package as init";
       define ~check_use:true imports id (lazy Import)) file.imports;
     let c = {serial; scopes=[imports;package]; locals=init_locals; deps=ref [];
-             iota=None; results=[]; named=[]; in_loop=false; in_switch=false} in
-    List.iter (fun ((id,_) as a) ->
+             iota=None; results=[]; named=[]; in_loop=false; in_switch=false;
+             panics=Hashtbl.create 8} in
+    List.iter (fun ((id,_,_) as a) ->
       if id.it="init" || (id.it="main" && top.it="main") then
         error id.at "invalid package declaration of %s" id.it;
       constants := Expression.alias c package a :: !constants) file.aliases;

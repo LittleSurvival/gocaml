@@ -1,0 +1,3 @@
+(test
+ (name erase_test)
+ (libraries gocaml_core zarith))
