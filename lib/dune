@@ -1,0 +1,4 @@
+(library
+ (name gocaml_core)
+ (wrapped false)
+ (libraries zarith uucp))

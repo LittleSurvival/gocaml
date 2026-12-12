@@ -1,0 +1,46 @@
+type loc = Diagnostic.loc
+type 'a node = { at : loc; it : 'a }
+type ident = string node
+type typ = ident
+type expr = expr_kind node
+and expr_kind =
+  | Int of Z.t
+  | Rune of int
+  | String of string
+  | Name of string
+  | Unary of string * expr
+  | Binary of string * expr * expr
+  | Call of expr * expr list
+  | Selector of expr * ident
+  | Index of expr * expr
+  | Paren of expr
+
+type binding = {
+  names : ident list;
+  annotation : typ option;
+  values : expr list;
+  iota : int option; (* Some for a const spec including a repeated initializer *)
+}
+type stmt = stmt_kind node
+and stmt_kind =
+  | Decl of binding list
+  | Assign of expr list * string * expr list (* includes := and op= *)
+  | Inc of expr * string (* ++ or -- *)
+  | Expr of expr
+  | Block of stmt list
+  | If of stmt option * expr * stmt list * stmt list
+  | For of stmt option * expr option * stmt option * stmt list
+  | Range of expr list * string * expr * stmt list
+  | Return of expr list
+  | Break
+  | Continue
+  | Empty
+
+type param = ident option * typ
+type func = { name : ident; params : param list; results : param list; body : stmt list }
+type file = {
+  package : ident;
+  imports : (ident option * string node) list;
+  globals : binding list;
+  funcs : func list;
+}

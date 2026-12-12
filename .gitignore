@@ -1,0 +1,11 @@
+_build/
+.tools/
+gocaml
+*.o
+*.cm[iox]
+*.cmxa
+*.a
+__pycache__/
+a.out
+*.bc
+*.ll
