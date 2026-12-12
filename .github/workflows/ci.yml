@@ -15,13 +15,13 @@ jobs:
       - name: Install native toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y ocaml-nox ocaml-findlib ocaml-dune libzarith-ocaml-dev libuucp-ocaml-dev llvm-18 clang-18 gcc make time
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          sudo apt-get install -y ocaml-nox ocaml-findlib ocaml-dune libzarith-ocaml-dev libuucp-ocaml-dev llvm clang gcc libc6-dev make time
       - name: Build and compare with Go
         run: |
           go version
           make test
           python3 tests_frontend/type_matrix.py
+          python3 tests/survey.py --negative
           python3 tests/upstream.py --project euler
           python3 tests/upstream.py --project collatz
       - name: Instrumented compiler mutation
@@ -29,3 +29,4 @@ jobs:
           build=$(mktemp -d)
           OCAMLPARAM='_,afl-instrument=1' dune build --build-dir "$build" bin/main.exe
           python3 tests/mutate.py --compiler "$build/default/bin/main.exe" --trials 512
+          python3 tests/mutate.py --compiler "$build/default/bin/main.exe" --deep --trials 512 --seed 20261212

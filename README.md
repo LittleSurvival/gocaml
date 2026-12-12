@@ -2,7 +2,7 @@
 
 以 OCaml 撰寫的 Go 1.22 原生編譯器，目標平台為 Linux x86-64。前端、型別檢查、常量求值、IR 與 LLVM IR 生成均在本專案實作。編譯時使用 LLVM 18 及系統連結器，測試才需要官方 Go。
 
-目前仍在開發，尚未支援完整 Go。請先看 [已知限制](KNOWN_ISSUES.md) 與 [驗證結果](PROGRESS.md)。
+目前可以編譯單一套件的多個檔案，支援整數、布林、字串、部分陣列、切片、結構、具名型別、值接收者方法、多值傳回、遞迴、range、switch 和帶標籤的迴圈控制。標準庫只提供有限的 fmt.Print 和 fmt.Println。完整範圍見 [已知限制](KNOWN_ISSUES.md) 與 [驗證結果](PROGRESS.md)。
 
 ## 建置及執行
 
@@ -11,7 +11,7 @@
 ```sh
 sudo apt-get update
 sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \
-    libuucp-ocaml-dev llvm clang gcc make python3 time
+    libuucp-ocaml-dev llvm clang gcc libc6-dev make python3 time
 make
 ./gocaml -O2 -o /tmp/sieve examples/sieve.go
 /tmp/sieve
@@ -37,7 +37,9 @@ clang /tmp/sieve.o runtime/runtime.c -o /tmp/from-object
 make test
 python3 tests_frontend/type_matrix.py
 python3 tests/survey.py --json /tmp/gocaml-survey.json
+python3 tests/survey.py --negative --json /tmp/gocaml-negative.json
 python3 tests/upstream.py --project euler
+python3 tests/upstream.py --project collatz
 make bench
 ```
 

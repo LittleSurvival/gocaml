@@ -17,3 +17,16 @@
 第七輪將 break、continue 的目標顯式記入 IR，並依實際跳出目標檢查函式終止。11 項新語意案例及 4 項新增上游測試通過。Go 1.22.12 無建置條件單檔探索可靜態接受 run 107/899、compile 81/452，509 份負例均拒絕。下一步處理具名型別的值接收者與函式呼叫。
 
 第八輪支援值接收者與方法運算式，並拒絕會使套件初始化重複執行的重複檔案。29 個方法正負例通過，包括跨檔案宣告與初始化循環。GoAWK 兩種最佳化的首個錯誤已移至 goawk.go:233:16 的指標操作。已新增方法矩陣與消毒器測試，接著在乾淨的 Ubuntu 環境重建。
+
+## 整合驗收快照 9018098
+
+分支 main。以同一份 git archive 內容在 WSL2 Ubuntu 24.04 與新建的 Ubuntu 24.04 Docker 容器各跑 make test 及 python3 tests_frontend/type_matrix.py。均以 Linux Go 1.22.12、OCaml 4.14.1、Dune 3.14.0 與 LLVM 18 驗證，篩法範例列出 25 個質數。
+
+- 掃描器 24,068 個 token 與 Go 一致。IR 不變量、前端、CLI、產物重現性及阻止重複輸入測試通過。
+- 343 項差分與診斷案例通過，含 114 份上游 run、6 份上游 build 加做執行、18 份生成測試。另有 83 份上游 compile 通過靜態檢查，未計入原生執行。solitaire.go 依上游要求只連結。
+- 45 份後端程式 × 兩個等級 × 原始及 ASan IR，180 次比對相符。另檢查 C 執行期的 ASan、UBSan、ABI 宣告與動態 alloca。
+- 型別矩陣共 28,914 項，7,987 項一致接受、20,912 項一致拒絕、1 項超逾陣列長度上限、14 項非整數位移的 go/types 衝突。已列出的差異未計為一致。
+- WSL 額外執行 python3 tests/verify.py --filter fuzz/ --slice-fuzz 48 --fuzz 120 --seed 314159 --jobs 8，168/168 通過。依 tests/README.md 建置 AFL instrumentation 後以 --deep --trials 2048 --seed 20261212 變異 203 份種子，306 份經 LLVM 及 Go 建置核對，1,742 份定位拒絕。變異產物未執行。
+- python3 tests/survey.py 以 --check 探測 1,351 份無建置條件的 Go 官方單檔。run 接受 110/899，compile 接受 83/452，餘 1,158 份有定位診斷。--negative 探測 490 份一般與 19 份實作特定錯誤均拒絕，未逐條比對診斷。
+- python3 tests/upstream.py --offline 驗證兩份未修改的 go-euler，48.go 得 9110846700，14.go 得 837799。GoAWK 參考組九個套件有測試並通過、兩個無測試，CLI 得 102。gocaml 在兩層最佳化皆編譯失敗，整體指令退出 1。未執行遠端 CI。
+- 首次百萬項篩法量測發現 gocaml -O2 每次執行有 3,122,052 次 retain，3,122,054 次 release。接著驗證局部切片直接讀寫是否可省略成對的參照計數。
