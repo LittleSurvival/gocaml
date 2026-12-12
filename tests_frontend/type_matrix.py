@@ -1,10 +1,12 @@
 """Compare Go 1.22 go/types and gocaml acceptance, including an IR check.
 
-Run from the project root with Python 3.10+ and Go 1.22.12 on PATH.
+Run from the project root with Python 3.10+ and Go 1.22.12.
+On Windows, build.cmd test-full prepares the native checker first.
 No generated program is executed. Earlier 1.22 releases have integer-range
 differences, reported as failures here. See docs/verification/TESTING.md.
 """
 from itertools import product
+import os
 from pathlib import Path
 import subprocess
 
@@ -179,16 +181,16 @@ def methods():
         yield f"func ({ty}) {name}(){{}}; func ({other}) {name}(){{}}"
 
 
-def run(command, source):
-    result = subprocess.run(command, cwd=ROOT, input=source, check=True,
-                            stdout=subprocess.PIPE, timeout=120, encoding="utf-8")
-    return result.stdout.splitlines()
+def run(command, source, env):
+    result = subprocess.run(command, cwd=ROOT, input=source.encode("utf-8"), env=env,
+                            check=True, stdout=subprocess.PIPE, timeout=120)
+    return result.stdout.decode("utf-8").splitlines()
 
 
-def compare(cases, package=PACKAGE):
+def compare(cases, package, go_tool, checker, env):
     source = "".join(package % case + "\n" for case in cases)
-    ref = run(["go", "run", "tests_frontend/types_ref.go"], source)
-    actual = run(["dune", "exec", "tests_frontend/type_check.exe"], source)
+    ref = run([go_tool, "run", "tests_frontend/types_ref.go"], source, env)
+    actual = run(checker, source, env)
     accepted = rejected = unsupported = conflicts = failures = 0
     for case, go, ocaml in zip(cases, ref, actual, strict=True):
         if go == ocaml == "ok":
@@ -212,7 +214,17 @@ def compare(cases, package=PACKAGE):
         raise SystemExit(1)
 
 
+def matrix(go, checker, env):
+    compare([*scalars(), *arrays(), *named(), *slices(), *structs()], PACKAGE, go, checker, env)
+    compare(list(methods()), METHOD_PACKAGE, go, checker, env)
+
+
 if __name__ == "__main__":
-    subprocess.run(["go", "version"], check=True)
-    compare([*scalars(), *arrays(), *named(), *slices(), *structs()])
-    compare(list(methods()), METHOD_PACKAGE)
+    if os.name == "nt":
+        from windows import TOOLS, native_tools
+
+        go, env = native_tools()
+        matrix(go, [TOOLS / "type_check.exe"], env)
+    else:
+        subprocess.run(["go", "version"], check=True)
+        matrix("go", ["dune", "exec", "tests_frontend/type_check.exe"], None)

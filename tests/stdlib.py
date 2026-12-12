@@ -1,4 +1,4 @@
-"""Compare trusted standard-library calls against Go 1.22.12 on linux/amd64."""
+"""Compare trusted standard-library calls against native Go 1.22.12."""
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -9,8 +9,8 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from runner import ROOT, run
-from stdlib_survey import (FIXTURES, TARGET, VERSION, blank_imports, digest,
+from runner import DEFAULT_COMPILER, EXE_SUFFIX, run
+from stdlib_survey import (FIXTURES, TARGET, VERSION, blank_imports, build_imports, digest,
                            inventory, library_digests, require_version)
 
 
@@ -20,12 +20,12 @@ KINDS = ("calls", "constants", "invalid")
 
 
 def fixtures(kinds, match, public):
-    for kind in kinds:
+    for kind in KINDS:
         for path in sorted((FIXTURES / kind).glob("*.go")):
             text = path.read_text(encoding="utf8")
             imports = IMPORT.findall(text)
             packages = [name for name, marker in imports if marker != "helper"]
-            name = str(path.relative_to(FIXTURES))
+            name = path.relative_to(FIXTURES).as_posix()
             if match and match not in name and not any(match in p for p in packages):
                 continue
             # Credit just the target package. For instance a strings.Reader
@@ -35,7 +35,17 @@ def fixtures(kinds, match, public):
             expected = [i for i, line in enumerate(text.splitlines(), 1) if "// ERROR" in line]
             if len(expected) != int(kind == "invalid"):
                 raise ValueError(f"{name} needs one // ERROR marker only for negative cases")
-            yield dict(file=name, kind=kind, packages=packages, sha256=digest(path),
+            observed_kind = kind
+            # The Windows log/syslog package contains only doc.go. Check
+            # rejection at the symbol use and never credit an API call.
+            if TARGET["GOOS"] == "windows" and kind != "invalid" and packages == ["log/syslog"]:
+                expected = [i for i, line in enumerate(text.splitlines(), 1) if "syslog." in line]
+                if len(expected) != 1:
+                    raise ValueError(f"{name} needs one Linux-only syslog use")
+                observed_kind = "invalid"
+            if observed_kind not in kinds:
+                continue
+            yield dict(file=name, kind=observed_kind, packages=packages, sha256=digest(path),
                        error_line=expected[0] if expected else None)
 
 
@@ -73,7 +83,7 @@ def check(task):
             if digest(path) != case["sha256"]:
                 raise Mismatch("fixture changed while testing")
             line = case["error_line"]
-            oracle = work / "reference"
+            oracle = work / ("reference" + EXE_SUFFIX)
             compile_case(["go", "build", "-o", oracle, path], work, line, oracle)
             if line is None:
                 expected = execute(oracle)
@@ -82,10 +92,10 @@ def check(task):
             if compiler is None:
                 return dict(case, status="reference")
             stage = "check"
-            compile_case([compiler, "--check", path], work, line, work / "a.out")
+            compile_case([compiler, "--check", path], work, line, work / ("a.exe" if EXE_SUFFIX else "a.out"))
             for level in ("-O0", "-O2"):
                 stage = level + "-build"
-                output = work / level[1:]
+                output = work / (level[1:] + EXE_SUFFIX)
                 compile_case([compiler, level, "-o", output, path], work, line, output)
                 if line is None:
                     stage = level + "-run"
@@ -106,8 +116,8 @@ def link_imports(compiler, public):
             work = Path(directory)
             source = work / "main.go"
             source.write_bytes(blank_imports(sorted(public)))
-            go = work / "go-reference"
-            compile_case(["go", "build", "-o", go, source], work, None, go)
+            go = work / ("go-reference" + EXE_SUFFIX)
+            reference = build_imports(source, work, go)
             stage = "reference-run"
             expected = execute(go)
             executed.append("go")
@@ -115,27 +125,29 @@ def link_imports(compiler, public):
                 raise Mismatch(f"unexpected output from empty Go main: {expected.summary()}")
             if compiler is not None:
                 stage = "check"
-                compile_case([compiler, "--check", source], work, None, work / "a.out")
+                compile_case([compiler, "--check", source], work, None, work / ("a.exe" if EXE_SUFFIX else "a.out"))
                 for level in ("-O0", "-O2"):
                     stage = level + "-build"
-                    output = work / level[1:]
+                    output = work / (level[1:] + EXE_SUFFIX)
                     compile_case([compiler, level, "-o", output, source], work, None, output)
                     stage = level + "-run"
                     actual = execute(output)
                     executed.append(level)
                     if expected != actual:
                         raise Mismatch(f"Go {expected.summary()} vs gocaml {actual.summary()}")
-        return dict(count=len(public), status="passed" if compiler else "reference", executed=executed)
-    except (OSError, Mismatch, TimeoutError, OverflowError) as exc:
+        return dict(count=len(public), status="passed" if compiler else "reference",
+                    executed=executed, reference=reference)
+    except (OSError, Mismatch, RuntimeError, TimeoutError, OverflowError) as exc:
         return dict(count=len(public), status="failed", stage=stage, reason=str(exc), executed=executed)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--list", action="store_true", help="list fixtures and untested public packages")
     parser.add_argument("--kind", choices=KINDS, action="append")
+    parser.add_argument("--quick", action="store_true", help="small SDK regression set")
     parser.add_argument("--filter", default="", help="substring of a case path or import")
     parser.add_argument("--link-imports", action="store_true",
                         help="also link and execute one empty main with every public blank import")
@@ -153,6 +165,12 @@ def main():
         library_hashes = library_digests(compiler) if compiler else None
         public = {p for p, r in inventory().items() if r["group"] == "public"}
         cases = list(fixtures(dict.fromkeys(args.kind or KINDS), args.filter, public))
+        if args.quick:
+            quick = {"calls/runtime.go", "calls/strings.go", "calls/strconv.go",
+                     "calls/bytes_buffer.go", "calls/encoding_hex.go", "calls/path_filepath.go",
+                     "calls/log_syslog.go", "calls/slices_sort_func.go", "constants/os.go",
+                     "invalid/argument_type.go", "invalid/method_arity.go"}
+            cases = [case for case in cases if case["file"] in quick]
     except (OSError, ValueError, RuntimeError, TimeoutError, OverflowError) as exc:
         parser.error(str(exc))
     if not cases:

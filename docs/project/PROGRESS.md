@@ -1,5 +1,16 @@
 # 開發紀錄
 
+## Windows 原生建置與安裝，2026-12-12
+
+本機 main。新增[原生 Windows x64 建置及全域安裝](../INSTALL.md)。以 Windows 11 x64、Python 3.14、OCaml 5.3.0、WinLibs LLVM 19.1.7、Go 1.22.12 驗證。編譯器與產物都採用 PE32+，`-c` 產生 AMD64 COFF。Linux 維持 ELF。Windows 版不需要 WSL。
+
+- 只提供 Git、Python 和 Windows 系統工具，執行 `.\build.cmd setup`、`.\build.cmd test`、`.\build.cmd test-full`。在含中文與空格的新目錄重跑，編譯器、兩個 catalog 與 SDK 靜態庫 SHA-256 一致。用不同的工具快取另測 opam 根目錄含空格時的重新導向。
+- 以 `.\build.cmd install --prefix <暫存目錄>` 安裝，清除專案建置目錄後以已安裝的編譯器建置 `examples/stdlib.go`。PATH 只保留安裝目錄及 System32，LLVM 由工具快取提供。執行 `.\build.cmd uninstall --prefix <暫存目錄>` 後，獨立執行檔仍輸出相同的詞頻、JSON 與 SHA-256。驗證了 NTFS 讀取與執行權限繼承，使用者及系統 PATH 以模擬登錄驗證。尚未做兩個實體帳號的系統安裝。
+- 前端核對 24,088 個詞元及 28,914 個型別案例，保留 1 項大陣列限制與 14 項 go/types 差異。官方負例 490 + 19 均拒絕，compile 83/83，Go 對 -O0、-O2 差分 343/343。後端 59 個程式各兩種最佳化，另含 9 個不合法 ABI 描述符、主控台及管線輸出。修正 literal nil 和只在回傳值出現的介面導致的連結失敗。
+- [Windows 標準庫清單](../stdlib/PACKAGES.windows.md)中 162/162 公開套件可匯入。API 案例 183 份涵蓋 159 包，常量 20 份、反例 49 份，合計 252/252。官方 Example 25/25。官方 Go 關閉 cgo 的聯合連結失敗已縮至 runtime/race，保留原錯誤，另以外部連結比對。其餘 161 包的聯合程式以 CGO_ENABLED=0 通過。
+- 直接檢查 Windows 標準庫 1,334 份 GoFiles 時，24/287 包通過，另 3 包無 GoFiles。僅 unicode/utf8 和 unicode/utf16 以空 SDK 編譯原始檔並驗證共 21 個公開函式。兩個 go-euler 程式的輸出均與參考組相同。GoAWK 仍於 goawk.go:274:21 的型別斷言失敗，另有[上游測試環境限制](../design/KNOWN_ISSUES.md)。
+- WSL Ubuntu 乾淨目錄執行 `make all`、`make test`、`make test-install`、`make test-stdlib`、型別矩陣、官方負例與兩個 go-euler 均通過。Windows CI 工作通過 actionlint 1.7.9 靜態檢查，24 份變更的 Python 檔案通過 pyflakes 3.4.0，尚未執行遠端工作流程。後續見[工作清單](TASKS.md)和[效能數據](../verification/BENCHMARKS.md)。
+
 ## 全域安裝，2026-12-12
 
 本機 main 新增[個人與系統安裝](../INSTALL.md)。在乾淨的 Ubuntu 24.04 容器執行 `make test`、`make test-install` 和 `make test-stdlib` 均通過，核心差分 343/343。一般帳號從乾淨原始碼執行 `make -j2 install` 和 `make clean`，仍能在專案外、無 Go 的 PATH 編譯並執行文件範例。另由 root 執行 `make install-system`、一般帳號編譯 `examples/stdlib.go`，再移除。PowerShell 經 WSL 的暫存安裝也通過中文與空格路徑驗證。已把安裝測試加入 CI，尚未執行遠端工作流程。

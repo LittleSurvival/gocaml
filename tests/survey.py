@@ -9,7 +9,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from runner import ROOT, run
+from runner import DEFAULT_COMPILER, ROOT, run
 from verify import DIAG
 
 # Go 1.22 src/cmd/internal/testdir/testdir_test.go enumerates these directories.
@@ -35,7 +35,7 @@ def selected(testdir, negative=False):
                 continue
             if re.search(rb"(?m)^//(?:go:build| *\+build)\s", data):
                 continue
-            yield str(path.relative_to(testdir)), recipe[3:].decode()
+            yield path.relative_to(testdir).as_posix(), recipe[3:].decode()
 
 
 def inspect(task):
@@ -58,7 +58,7 @@ def inspect(task):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--json", type=Path, help="record per-file diagnostics")
     parser.add_argument("--negative", action="store_true", help="probe plain // errorcheck files instead")

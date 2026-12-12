@@ -5,18 +5,21 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from runner import run
+from runner import DEFAULT_COMPILER, EXE_SUFFIX, run
 
 
 def check(work, name, cgo="0", exit_code=0):
     env = dict(CGO_ENABLED=cgo, GOTRACEBACK="none")
     source = ROOT / name
-    binary = work / "program"
+    binary = work / ("program" + EXE_SUFFIX)
+    oracle = ["go", "build"]
     if cgo == "1":
-        disabled = run([ROOT / "gocaml", "--check", source], work, compiling=True)
+        if EXE_SUFFIX:
+            oracle.append("-ldflags=-linkmode=external -extldflags=-lsynchronization")
+        disabled = run([DEFAULT_COMPILER, "--check", source], work, compiling=True)
         if disabled.rc != 1 or b"runtime/cgo" not in disabled.err:
             raise RuntimeError(f"cgo should be opt-in: {disabled.summary()}")
-    for tool in (["go", "build"], [ROOT / "gocaml", "-O0"], [ROOT / "gocaml", "-O2"]):
+    for tool in (oracle, [DEFAULT_COMPILER, "-O0"], [DEFAULT_COMPILER, "-O2"]):
         binary.unlink(missing_ok=True)
         result = run([*tool, "-o", binary, source], work, compiling=True, extra_env=env)
         if result.rc:

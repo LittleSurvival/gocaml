@@ -84,3 +84,11 @@ type func = {
   body : stmt list;
 }
 type program = { globals : var list; funcs : func list }
+
+(* The runtime hooks in the module entry and the linker must agree. *)
+let needs_std (program : program) =
+  let is_handle = function Handle _ -> true | _ -> false in
+  let handle (v : var) = is_handle v.ty in
+  List.exists handle program.globals || List.exists (fun f ->
+    List.exists handle f.params || List.exists is_handle f.results || List.exists handle f.locals ||
+    match f.body with [Bridge _] -> true | _ -> false) program.funcs

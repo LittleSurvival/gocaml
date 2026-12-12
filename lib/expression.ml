@@ -446,7 +446,7 @@ and call ?(statement=false) c fn args =
            | "copy" -> Conversion (copy_slices c at args)
            | "clear" ->
                let x = T.default at (one ()) in
-               if Catalog.collection x.ty<>None then Effect (Foreign.effect c at "C:" [x])
+               if Catalog.collection x.ty<>None then Effect (Foreign.effect_call c at "C:" [x])
                else (ignore (T.element_type at x.ty); Effect (I.Clear x))
            | "delete" ->
                (match args with
@@ -454,7 +454,7 @@ and call ?(statement=false) c fn args =
                     let x = T.default at (expression c m) in
                     (match Catalog.collection x.ty with
                      | Some (Catalog.Map (key,_)) ->
-                         Effect (Foreign.effect c at "Y:" [x;Foreign.argument k.at key (expression c k)])
+                         Effect (Foreign.effect_call c at "Y:" [x;Foreign.argument k.at key (expression c k)])
                      | _ -> error m.at "delete requires a map")
                 | _ -> error at "delete requires two arguments")
            | "len" ->
@@ -496,7 +496,7 @@ and call ?(statement=false) c fn args =
            | "panic" ->
                let x = T.default at (one ()) in
                check_format c at x.ty;
-               if x.ty=I.Handle "error" then Effect (Foreign.effect c at "X:" [x]) else (
+               if x.ty=I.Handle "error" then Effect (Foreign.effect_call c at "X:" [x]) else (
                (match I.underlying x.ty with
                 | I.Array _ | I.SliceTy _ | I.Struct _ | I.Handle _ | I.Float32 | I.Float64 ->
                     error at "unsupported panic argument"

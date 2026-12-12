@@ -1,5 +1,31 @@
 # 驗證
 
+## Windows x64
+
+按[安裝說明](../INSTALL.md)準備好 Git 與 Python 3.10 以上的 x64 版本。從專案根目錄執行。
+
+```powershell
+.\build.cmd setup
+.\build.cmd test
+.\build.cmd test-full
+```
+
+快速測試會建置原生編譯器和 SDK，執行 Dune 單元測試、SDK 綁定檢查、安裝、CLI、Windows 平台與 panic 案例、核心測試、部分標準庫案例及聯合匯入。安裝測試在暫存目錄建立檔案，檢查 NTFS 權限繼承，模擬 HKCU、HKLM 和桌面通知，不修改正式 PATH。
+
+完整測試涵蓋後端 ABI、PE32+、COFF、主控台、管線位元組、官方 compile 和 run 案例、隨機程式、[逐套件報告](../stdlib/PACKAGES.windows.md)、原版 Example 及空 SDK 原始碼編譯。固定使用 Windows 版 Go 1.22.12。官方工具以絕對路徑執行，候選編譯器和產物的測試 PATH 排除 Go。標準庫的聯合連結例外及報告位置見[標準庫驗證](../stdlib/TESTING.md)。
+
+共用差分執行器在 Windows 使用 Job Object，限制建置和執行程序的記憶體、時間與輸出。它只能處理受信任案例，沒有隔離檔案權限或網路。下列命令可在建置後單獨執行。
+
+```powershell
+python -X utf8 tests\windows.py
+python -X utf8 tests\verify.py --suite compile
+python -X utf8 tests\upstream.py --project euler
+python -X utf8 tests\upstream.py --project collatz
+python -X utf8 bench\run.py --repeats 3 --jobs 2 --json _windows\bench.json
+```
+
+## Linux x86-64
+
 在 Linux amd64、Python 3.10+、Go 1.22.12、LLVM 18 與已建置的 gocaml 上從專案根目錄執行。使用支援 pidfd 的 Linux 核心。測試工具在獨立暫存目錄限制 CPU、記憶體、檔案與輸出大小，並以 process group 限時終止。它沒有隔離網路或檔案權限，僅供受信任案例使用。
 
 執行 `make test-stdlib` 驗證 [標準庫與原版套件來源](../stdlib/README.md)。[逐套件結果](../stdlib/PACKAGES.md) 由相同編譯器與 SDK 的報告產生，[差分說明](../stdlib/TESTING.md) 列出篩選、執行和重現方式。
@@ -96,7 +122,7 @@ python3 tests/upstream.py --offline --project collatz
 python3 tests/upstream.py --offline --project goawk
 ```
 
-下載可在 Windows 用 `python` 完成，其餘在 Linux 執行。工具逐次檢查 SHA-256，原始碼只留於未追蹤快取。
+Windows 請將 `python3` 改為 `python -X utf8`。工具逐次檢查 SHA-256，原始碼只留於未追蹤快取。GoAWK 的完整上游測試還需要 `gawk` 和 `sh`，標準 Windows 測試 PATH 未包含這兩個工具。額外加入 opam 的 Cygwin 工具後，`interp` 的引號處理仍與上游預期不符。
 
 - go-euler 的兩份獨立程式分開驗證。[48.go](https://github.com/hermanschaaf/go-euler/blob/b817538360935373b9a23fa409690840368e1c1d/48.go) 以 Python 模冪另算預期。[14.go](https://github.com/hermanschaaf/go-euler/blob/b817538360935373b9a23fa409690840368e1c1d/14.go) 以百萬項切片及遞迴尋找最長 Collatz 序列，另以 Python 迭代驗算。驗收範圍僅此兩個單檔。
 - [GoAWK v1.28.0](https://github.com/benhoyt/goawk/tree/7f4905588acb85c33b31dcd09e49b6224a91293b) 需要 gawk。參考組以 Go 建置完整模組的 CLI、執行原始碼記載的欄位加總範例及 `go test -count=1 ./...`。gocaml 對主套件 goawk.go 嘗試兩種最佳化，若能連結則執行同一範例並將執行檔交給上游 CLI 測試的 `-goawk` 參數。上游測試驅動仍由 Go 建置。任一建置或測試失敗皆回報非零。

@@ -3,7 +3,15 @@
 1. Lexer / Parser 將 UTF-8 轉為 Ast.file。Parser.parse_all 接受檔名及內容，在語句和宣告邊界復原，最多回報十個錯誤，不暴露殘缺的 AST。Diagnostic.Error 使用從 1 起算的行與 byte 欄。型別名稱保留到名稱解析，常量整數以 Zarith 表示。
 2. Sema 建立套件、檔案、區塊作用域，解析函式與常量後將語句降為 Ir.program。每個變數有唯一 id。平行指派必須先算完 RHS，再依序寫入。Loop 的 continue 跳到 post。具名回傳值需顯式初始化。主程式入口呼叫全域初始化，再呼叫 Go main。
 3. Scope、Expression、Statement 和 Term 在來源型別仍有身分時檢查指派與運算。Erase.program 轉為機器表示，保留變數 id、求值順序、短路與函式副作用。Verify 檢查儲存位置、呼叫、控制流及運算元。Llvm.emit 產生 LLVM CFG。Go 內部呼叫採 LLVM 型別，C 邊界使用固定寬度整數和指標。
-4. CLI 以 argv 啟動 opt、llc 和 clang，先驗證 IR。-O2 使用 default<O2> 並於結束後再驗證。LLVM 負責 SSA 提升、分析、最佳化、暫存器及機器碼。編譯器內含 PIC 執行期物件，最終檔案在相同目錄以 rename 發布。
+4. CLI 以 argv 啟動 opt、llc 和 clang，先驗證 IR。-O2 使用 default<O2> 並於結束後再驗證。LLVM 負責 SSA 提升、分析、最佳化、暫存器及機器碼。編譯器內含目標平台的執行期物件，最終檔案在同一檔案系統以 rename 發布。
+
+## 原生平台
+
+`Target` 依建置宿主選擇 LLVM triple、連結參數與 SDK。Linux 產生 ELF，Windows 選擇 `x86_64-w64-windows-gnu` 並以 Clang 驅動 LLD 產生 PE32+。SDK 目錄依 `gocaml` 實際位置尋找，讀取時比對 `runtime.GOOS` 與 `runtime.GOARCH`，避免混用不同平台的常量、函式和型別布局。
+
+`Ir.needs_std` 同時控制連結與 Windows 入口初始化。原生進入點在任何全域初始化前呼叫 `gocaml_runtime_init`，傳入固定 SDK 的兩個配置、解除釘選函式指標，或在核心程式傳入兩個 null。Linux 繼續使用 ELF weak symbol。C 端以固定寬度型別傳遞 Go 值，避免 Windows LLP64 的 long 寬度差異。
+
+Windows 的內建輸出對實際主控台使用 UTF-16 的 WriteConsoleW，對管線與檔案保留原始位元組。程式不更改共用主控台的 code page。連結時在輸出旁建立獨立暫存目錄，固定檔名避免 PE 匯出表包含隨機路徑，成功後才發布產物。
 
 ## 匯入與標準庫
 

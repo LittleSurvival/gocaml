@@ -6,14 +6,15 @@
 
 <h1>gocaml</h1>
 
-<p><b>以 OCaml 撰寫的 Go 1.22 AOT 編譯器，產生 Linux x86-64 原生執行檔</b></p>
+<p><b>以 OCaml 撰寫的 Go 1.22 AOT 編譯器，產生 Windows 和 Linux 的 x86-64 原生執行檔</b></p>
 
 <p>
     <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
     <img src="https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22">
-    <img src="https://img.shields.io/badge/OCaml-4.14-EC6813?style=flat-square&logo=ocaml&logoColor=white" alt="OCaml 4.14">
-    <img src="https://img.shields.io/badge/LLVM-18-262D3A?style=flat-square&logo=llvm&logoColor=white" alt="LLVM 18">
+    <img src="https://img.shields.io/badge/OCaml-4.14%20%7C%205.3-EC6813?style=flat-square&logo=ocaml&logoColor=white" alt="OCaml 4.14 and 5.3">
+    <img src="https://img.shields.io/badge/LLVM-18%20%7C%2019-262D3A?style=flat-square&logo=llvm&logoColor=white" alt="LLVM 18 and 19">
     <img src="https://img.shields.io/badge/platform-linux%2Famd64-FCC624?style=flat-square&logo=linux&logoColor=black" alt="linux/amd64">
+    <img src="https://img.shields.io/badge/platform-windows%2Famd64-0078D4?style=flat-square" alt="windows/amd64">
     <img src="https://img.shields.io/badge/status-experimental-orange?style=flat-square" alt="status: experimental">
     <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"></a>
 </p>
@@ -32,7 +33,7 @@
 
 ---
 
-詞法、語法、型別檢查、常量求值、IR 與 LLVM IR 生成都在本專案內實作，再交由 LLVM 18 產生機器碼並以系統連結器連結。
+詞法、語法、型別檢查、常量求值、IR 與 LLVM IR 生成都在本專案內實作，再交由 LLVM 產生機器碼。Windows 產生 PE32+ 執行檔，Linux 產生 ELF 執行檔。
 
 > [!WARNING]
 > gocaml 仍在開發中，尚未完整實作 Go 語言規格，不適合用於正式環境。目前支援範圍見[支援狀態](#-支援狀態)與[已知限制](../design/KNOWN_ISSUES.md)。
@@ -49,7 +50,28 @@
 
 ## 🚀 快速開始
 
-在 Ubuntu 24.04 或 Windows 的 WSL Ubuntu 中，於專案根目錄執行：
+### Windows x64
+
+先安裝 Git for Windows 和 64 位元 Python 3.10 以上版本，在專案根目錄開啟 PowerShell。第一行準備獨立工具鏈，第二行建置編譯器和 SDK 並安裝至目前帳號。
+
+```powershell
+.\build.cmd setup
+.\build.cmd install
+```
+
+重新開啟終端機後，即可從任意目錄呼叫 `gocaml`。以下範例在專案根目錄執行。
+
+```powershell
+gocaml --version
+gocaml -O2 -o words.exe .\examples\stdlib.go
+.\words.exe
+```
+
+只在專案內建置可執行 `.\build.cmd`，再呼叫 `.\_windows\bin\gocaml.exe`。編譯器與產物均可直接在 Windows 執行，無須 WSL。
+
+### Linux x86-64
+
+在 Ubuntu 24.04 或 WSL Ubuntu 中進入專案根目錄，執行下列命令。
 
 ```sh
 # 1. 安裝建置相依套件
@@ -120,8 +142,8 @@ sha256=0f9037d198da83aae7fdec7c15d72cbe
 
 | 🎯 目標 | 🙅 非目標 |
 | --- | --- |
-| 依 [Go 1.22 規格](https://github.com/golang/go/blob/go1.22.0/doc/go_spec.html) 實作完整語言，以 Go 1.22.12 為參考實作 | 與 gc 產生的 Go 物件檔互鏈；內部呼叫慣例由 gocaml 決定，只在 C 邊界使用 SysV ABI |
-| 標準庫以 Go 1.22.12、linux/amd64、`CGO_ENABLED=0` 的 `go list std` 為基準 | 自舉；編譯器以 OCaml 撰寫，自我編譯不適用 |
+| 依 [Go 1.22 規格](https://github.com/golang/go/blob/go1.22.0/doc/go_spec.html) 實作完整語言，以 Go 1.22.12 為參考實作 | 與 gc 產生的 Go 物件檔互鏈。C 邊界在 Windows 使用 Microsoft x64 ABI，在 Linux 使用 System V AMD64 ABI |
+| 標準庫以 Go 1.22.12 的 linux/amd64 和 windows/amd64 各自設定 `CGO_ENABLED=0` 的 `go list std` 為基準 | 自舉。編譯器以 OCaml 撰寫，自我編譯不適用 |
 | -O0 與 -O2 的輸出、錯誤流和退出狀態都與官方實作一致 | |
 
 > [!IMPORTANT]
@@ -148,10 +170,10 @@ sha256=0f9037d198da83aae7fdec7c15d72cbe
 | **套件** | 多檔主套件、以 `--package` 指定的原始碼相依套件 | ✅ |
 | | 匯入預建 SDK 的所有公開標準庫套件 | 🚧 |
 | | go.mod 載入、自動選檔、build tag 篩選 | ❌ |
-| **平台** | Linux x86-64 | ✅ |
+| **平台** | Windows x64 和 Linux x86-64 | ✅ |
 | | 其他作業系統與架構、除錯資訊、增量編譯 | ❌ |
 
-標準庫可匯入不代表所有 API 都能使用，仍受上表語法與型別範圍限制。詳見[標準庫支援](../stdlib/README.md)、[逐套件驗證](../stdlib/PACKAGES.md)與[已知限制](../design/KNOWN_ISSUES.md)。
+兩個平台都能透過[標準庫 SDK](../stdlib/README.md) 匯入 162 個公開套件。可用的 API 仍受上述語法與型別範圍限制。詳見 [Windows 驗證](../stdlib/PACKAGES.windows.md)、[Linux 驗證](../stdlib/PACKAGES.md)及[已知限制](../design/KNOWN_ISSUES.md)。
 
 ## 🔀 編譯流程
 
@@ -165,7 +187,7 @@ flowchart LR
     opt -->|物件檔| link["clang 連結"]
     rt["runtime.c"] --> link
     sdk["_stdlib/"] --> link
-    link --> bin["ELF 執行檔"]
+    link --> bin["PE32+ 或 ELF 執行檔"]
 ```
 
 | 階段 | 模組 | 職責 |
@@ -182,19 +204,23 @@ flowchart LR
 
 | 範圍 | 安裝或更新 | 移除 | 命令位置 |
 | --- | --- | --- | --- |
-| 所有帳號 | `make install-system` | `make uninstall-system` | `/usr/local/bin/gocaml` |
-| 目前帳號 | `make install` | `make uninstall` | `~/.local/bin/gocaml` |
+| Windows 目前帳號 | `.\build.cmd install` | `.\build.cmd uninstall` | `%LOCALAPPDATA%\Programs\gocaml\bin\gocaml.exe` |
+| Windows 所有帳號 | `.\build.cmd install-system` | `.\build.cmd uninstall-system` | `%ProgramFiles%\gocaml\bin\gocaml.exe` |
+| Linux 所有帳號 | `make install-system` | `make uninstall-system` | `/usr/local/bin/gocaml` |
+| Linux 目前帳號 | `make install` | `make uninstall` | `~/.local/bin/gocaml` |
 
-安裝會自動建置，無須先執行 `make`。系統安裝以目前帳號建置，只有寫入或移除系統檔案時才使用 `sudo`。個人安裝若找不到命令，請將 `export PATH="$HOME/.local/bin:$PATH"` 加入 `~/.profile`。
+Windows 安裝會更新 PATH。供所有帳號使用時，請先在系統 PATH 準備 WinLibs，或在系統管理員終端機執行 `.\build.cmd setup-system`。詳見[安裝說明](../INSTALL.md)。
+
+Linux 系統安裝以目前帳號建置，只有寫入或移除系統檔案時才使用 `sudo`。個人安裝若找不到命令，請將 `export PATH="$HOME/.local/bin:$PATH"` 加入 `~/.profile`。
 
 <details>
-<summary><b>從 Windows PowerShell 使用</b></summary>
+<summary><b>選用 WSL 產生 Linux 執行檔</b></summary>
 
-先在 WSL 執行 `make install-system`，再把下列函式加入 PowerShell 的 `$PROFILE`。發行版不是 `Ubuntu` 時請換成實際名稱。
+先在 WSL 執行 `make install-system`，再於 PowerShell 使用下列函式。發行版不是 `Ubuntu` 時請換成實際名稱。
 
 ```powershell
-function gocaml { wsl.exe -d Ubuntu --exec /usr/local/bin/gocaml @args }
-gocaml -O2 -o hello main.go
+function gocaml-linux { wsl.exe -d Ubuntu --exec /usr/local/bin/gocaml @args }
+gocaml-linux -O2 -o hello main.go
 wsl.exe -d Ubuntu --exec ./hello
 ```
 
@@ -222,16 +248,18 @@ make install PREFIX=/usr DESTDIR="$PWD/pkg"
 
 | 相依項目 | 用途 |
 | --- | --- |
-| Ubuntu 24.04（或 Windows 上的 WSL Ubuntu） | 建置與執行環境 |
-| OCaml 4.14、dune、findlib、Zarith、Uucp | 建置編譯器 |
-| LLVM 18（opt、llc）、clang、gcc、libc6-dev | 產生機器碼與連結 |
-| Go 1.22.12（linux/amd64） | 只用於建置標準庫 SDK 及執行參考測試 |
-| Python 3、make、time | 測試與效能量測 |
+| Windows x64、Git for Windows、Python 3.10+ | 用 `.\build.cmd setup` 準備 OCaml 5.3、Dune、Zarith、Uucp、LLVM 19、MinGW-w64 和 Windows 版 Go 1.22.12 |
+| Ubuntu 24.04（含 WSL） | Linux 建置與執行環境 |
+| OCaml 4.14、dune、findlib、Zarith、Uucp | 建置 Linux 編譯器 |
+| LLVM 18（opt、llc）、clang、gcc、libc6-dev | 產生 Linux 機器碼與連結 |
+| Go 1.22.12（原生 amd64） | 只用於建置標準庫 SDK 及執行參考測試 |
+| Python 3、make、time | Linux 測試與效能量測 |
 
 Go 的安裝方式見[驗證說明](../verification/TESTING.md)。Makefile 會優先使用 `~/sdk/go1.22.12/bin`。
 
 | 目標 | 說明 |
 | --- | --- |
+| `.\build.cmd` | 建置 Windows 的 `_windows\bin\gocaml.exe` 與 SDK，另支援 `core`、`stdlib`、`install`、`install-system`、`clean` |
 | `make` | 建置編譯器 `./gocaml` 與標準庫 SDK `_stdlib/` |
 | `make core` | 只建置編譯器，不需要 Go；此時無法匯入標準庫 |
 | `make stdlib` | 只建置標準庫 SDK |
@@ -239,7 +267,7 @@ Go 的安裝方式見[驗證說明](../verification/TESTING.md)。Makefile 會�
 | `make clean` | 清除原始碼目錄中的建置產物，不影響已安裝的檔案 |
 
 > [!TIP]
-> 不安裝而搬移 `./gocaml` 時，需一併帶著同層的 `_stdlib/`，或以環境變數 `GOCAML_STDLIB` 指向 SDK 目錄。設定 `GOCAML_STDLIB` 時，它優先於安裝位置。產物可直接在相容的 Linux 系統上執行。
+> 不安裝而搬移 `./gocaml` 時，需一併帶著同層的 `_stdlib/`，或以環境變數 `GOCAML_STDLIB` 指向 SDK 目錄。設定 `GOCAML_STDLIB` 時，它優先於安裝位置。編譯器與 SDK 的作業系統須一致。
 
 ## 💻 使用方式
 
@@ -259,7 +287,7 @@ gocaml [-O0|-O2] [--check|--emit-llvm|-S|-c] [--package 匯入路徑=檔案.go].
 | `-S` | 輸出組合語言 |
 | `-c` | 輸出可重定位物件檔 |
 | `--package 匯入路徑=檔案.go` | 以原始碼提供相依套件，每個檔案一次，可重複 |
-| `-o 路徑` | 輸出路徑，預設 `a.out`；`-o -` 只適用於 `--emit-llvm` 與 `-S` |
+| `-o 路徑` | Windows 的執行檔預設為 `a.exe`，Linux 為 `a.out`。`-o -` 只適用於 `--emit-llvm` 與 `-S` |
 | `--version` | 顯示版本 |
 
 同一套件的多個檔案依命令列次序處理。除 `--check` 外，其他模式都需要 main 套件與 main 函式。
@@ -287,6 +315,7 @@ $ clang /tmp/sieve.o runtime/runtime.c -o /tmp/from-object
 
 | 命令 | 內容 |
 | --- | --- |
+| `.\build.cmd test` / `.\build.cmd test-full` | Windows 單元、安裝、SDK 與差分測試。完整驗證包含後端、ABI、官方範例及逐套件報告 |
 | `make test` | 單元測試、CLI、前端差分、執行差分、模糊測試與後端檢查 |
 | `make test-install` | 安裝、移除、搬移、重複更新與同名命令保護，並在不含 Go 的 PATH 驗證 -O0 與 -O2 |
 | `make test-stdlib` | 標準庫 SDK、轉接層、API 與官方範例 |
@@ -304,7 +333,7 @@ gocaml/
 ├── bin/              命令列介面與執行期嵌入
 ├── lib/              編譯器本體：lexer、parser、sema、IR、erase、verify、LLVM 生成、套件與標準庫橋接
 ├── runtime/          C 執行期
-├── scripts/          安裝與移除腳本
+├── scripts/          建置與安裝腳本
 ├── stdlib/           標準庫 SDK 產生器與轉接程式
 ├── examples/         範例程式
 ├── tests_frontend/   前端單元與差分測試
@@ -323,13 +352,13 @@ gocaml/
 | --- | --- |
 | 安裝 | [安裝與移除](../INSTALL.md) |
 | 語言與設計 | [編譯器規格](../design/SPEC.md) · [架構與記憶體管理](../design/ARCHITECTURE.md) · [技術決策](../design/DECISIONS.md) · [已知限制](../design/KNOWN_ISSUES.md) |
-| 標準庫 | [SDK 與原始碼編譯](../stdlib/README.md) · [逐套件驗證結果](../stdlib/PACKAGES.md) · [標準庫差分測試](../stdlib/TESTING.md) |
+| 標準庫 | [SDK 與原始碼編譯](../stdlib/README.md) · [Windows 驗證](../stdlib/PACKAGES.windows.md) · [Linux 驗證](../stdlib/PACKAGES.md) · [標準庫差分測試](../stdlib/TESTING.md) |
 | 測試與效能 | [驗證說明](../verification/TESTING.md) · [效能紀錄](../verification/BENCHMARKS.md) |
 | 開發進度 | [工作清單](../project/TASKS.md) · [里程碑](../project/ROADMAP.md) · [開發紀錄](../project/PROGRESS.md) |
 
 ## 🤝 參與開發
 
-提交變更前請閱讀[專案規範](../../AGENTS.md)（英文）。每項宣稱支援的行為都需要可重現的測試，並通過 `make test`、`make test-install` 與 `make test-stdlib`。
+提交變更前請閱讀[專案規範](../../AGENTS.md)（英文）。每項宣稱支援的行為都需要可重現的測試。Windows 執行 `.\build.cmd test-full`，Linux 執行 `make test`、`make test-install` 與 `make test-stdlib`。
 
 回報問題時請附上：
 
@@ -347,5 +376,5 @@ gocaml/
 ---
 
 <div align="center">
-<sub>Go 1.22 · OCaml 4.14 · LLVM 18 · MIT</sub>
+<sub>Go 1.22 · OCaml · LLVM · MIT</sub>
 </div>

@@ -3,8 +3,18 @@
 open Ir
 open Printf
 
+(* PE/COFF has no portable equivalent to ELF's optional weak references.
+   Pass the allocation hooks at startup if this module links the SDK. *)
+let hooks =
+  if Sys.win32 then
+    {|declare void @gocaml_runtime_init(ptr, ptr)
+declare i64 @gocaml_backing(i64)
+declare void @gocaml_unpin(i64)
+|}
+  else "declare extern_weak void @gocaml_unpin(i64)\n"
+
 let prelude = {|source_filename = "gocaml"
-target triple = "x86_64-pc-linux-gnu"
+target triple = "|} ^ Target.triple ^ {|"
 
 %str = type { ptr, i64 }
 %slice = type { ptr, i64, i64, i64 }
@@ -36,8 +46,7 @@ declare void @gc_flush(i32)
 declare void @gocaml_call(ptr, i64, ptr, i64, ptr, i64)
 declare void @gocaml_retain(i64)
 declare void @gocaml_release(i64)
-declare extern_weak void @gocaml_unpin(i64)
-declare void @gocaml_import(ptr, ptr, i64, i64, ptr, i64, ptr)
+|} ^ hooks ^ {|declare void @gocaml_import(ptr, ptr, i64, i64, ptr, i64, ptr)
 declare float @llvm.minimum.f32(float, float)
 declare float @llvm.maximum.f32(float, float)
 declare double @llvm.minimum.f64(double, double)
@@ -205,6 +214,9 @@ let field_address b ty ptr index =
 let owner b ty value = field b ty value 0
 
 let rec ownership b action ty value = match ty with
+  (* A literal nil has no owner. In particular error(nil) can appear
+     in a module without any SDK calls, variables or function signatures. *)
+  | Handle _ when value = "zeroinitializer" -> ()
   | Handle _ -> instr b "call void @gocaml_%s(i64 %s)" action value
   | String | SliceTy _ ->
       instr b "call void @gc_%s(ptr %s)" action (owner b ty value)
@@ -1169,6 +1181,11 @@ let emit ?(optimize=false) program =
   Buffer.clear b.code;
   Buffer.add_string b.code "\ndefine i32 @main() {\n";
   start b "entry";
+  if Sys.win32 then (
+    let alloc, unpin =
+      if needs_std program then "@gocaml_backing", "@gocaml_unpin"
+      else "null", "null" in
+    instr b "call void @gocaml_runtime_init(ptr %s, ptr %s)" alloc unpin);
   List.iter (initialize_storage b) program.globals;
   instr b "call void %s()" (symbol "main");
   List.iter (release_storage b) program.globals;

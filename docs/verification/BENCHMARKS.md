@@ -1,6 +1,20 @@
 # 基準測試
 
-## 標準庫呼叫
+## Windows x64 標準庫呼叫
+
+2026-12-12，Windows 11 x64、32 個邏輯處理器、Python 3.14、OCaml 5.3.0、LLVM 19.1.7、Go 1.22.12。gocaml.exe 的 SHA-256 前 12 碼為 `4ca38c63f0cc`。執行 `python -X utf8 bench\run.py --jobs 2 --repeats 3 --json _windows\bench-final.json`，保存[四組工作負載的完整紀錄](../../bench/results/stdlib-windows-amd64.json)。
+
+下表是 [stdlib.go](../../bench/programs/stdlib.go) 連續執行 1,000 次 SHA-256 的三次中位數。執行含程序啟動，建置不含 SDK 製作。重建使用同一份原始碼完整編譯，尚無增量編譯。記憶體採主程序的 PeakWorkingSetSize，不包含子程序。吞吐量測試分別用一個與兩個工作程序建置同一批程式，逐一執行並核對輸出。
+
+| 編譯器 | 建置 ms | 重建 ms | 建置 KiB | 執行 ms | 執行 KiB | 檔案 bytes | 1 / 2 工作者每秒建置數 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | 469.667 | 451.758 | 21,144 | 176.348 | 6,168 | 2,033,152 | 2.28 / 4.17 |
+| gocaml -O0 | 202.775 | 201.577 | 16,172 | 99.744 | 12,028 | 21,341,696 | 4.67 / 9.38 |
+| gocaml -O2 | 217.555 | 213.699 | 16,168 | 115.923 | 12,048 | 21,338,624 | 4.48 / 8.70 |
+
+同輪不使用 SDK 的篩法在 -O2 下為 60,928 bytes。整份靜態 SDK 的體積仍是主要成本。各次量測包含 Windows 程序啟動差異，這些結果只作為本機基線。
+
+## Linux x86-64 標準庫呼叫
 
 2026-12-12，編譯器 `0c0efc7`，WSL2 Ubuntu 24.04、i9-14900KF、Go 1.22.12、LLVM 18。將編譯器、SDK 與測試複製到 Linux 暫存目錄，執行 `python3 bench/run.py --repeats 3 --jobs 2 --json bench/results/stdlib-linux-amd64.json`。同時有容器驗證，這是工程基線。保留 [四個工作負載的完整數據](../../bench/results/stdlib-linux-amd64.json)。
 

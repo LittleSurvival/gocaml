@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Generate the fixed linux/amd64 standard library metadata and bindings.
+// Generate the native linux/amd64 or windows/amd64 SDK metadata and bindings.
 // Run with go run stdlib/generate.go OUTDIR. The only input is GOROOT's std.
 package main
 
@@ -36,7 +36,7 @@ func packages(cgo string) []*types.Package {
 	root := runtime.GOROOT()
 	cmd := exec.Command(filepath.Join(root, "bin", "go"), "list", "-export", "-json", "std")
 	cmd.Dir = filepath.Join(root, "src")
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED="+cgo,
+	cmd.Env = append(os.Environ(), "GOOS="+runtime.GOOS, "GOARCH=amd64", "GOAMD64=v1", "CGO_ENABLED="+cgo,
 		"GOWORK=off", "GOENV=off", "GOFLAGS=", "GO111MODULE=off", "GOTOOLCHAIN=local")
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()
@@ -505,6 +505,13 @@ func main() {
 	log.SetFlags(0)
 	if len(os.Args) != 2 {
 		log.Fatal("usage: go run stdlib/generate.go OUTDIR")
+	}
+	// Match the native Go archive. Even identical package names can expose
+	// different constants, field layouts and functions on the two platforms.
+	if runtime.Version() != "go1.22.12" || runtime.GOARCH != "amd64" ||
+		(runtime.GOOS != "linux" && runtime.GOOS != "windows") {
+		log.Fatalf("SDK requires Go 1.22.12 on linux/amd64 or windows/amd64, got %s %s/%s",
+			runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	}
 	dir := os.Args[1]
 	check(os.MkdirAll(dir, 0755))

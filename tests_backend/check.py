@@ -20,10 +20,31 @@ def observe(path):
     return result.returncode, result.stdout, result.stderr
 
 
+def check_malformed_owners(owner, env=None):
+    failures = {
+        "cap": "makeslice: cap out of range",
+        "tag": "invalid bridge result tag",
+        "offset": "invalid bridge slice offset",
+        "length": "invalid bridge slice size",
+        "alias": "invalid bridge slice alias",
+        "root": "invalid bridge slice alias",
+        "string": "unexpected bridge owner",
+        "callback": "invalid pinned bridge result",
+        "alignment": "invalid pinned bridge slice",
+    }
+    for case, reason in failures.items():
+        result = subprocess.run([owner, case], cwd=owner.parent, env=env,
+                                capture_output=True, timeout=10)
+        expected = f"panic: runtime error: {reason}\n".encode()
+        if (result.returncode, result.stdout, result.stderr) != (2, b"", expected):
+            raise SystemExit(f"unsafe result for malformed {case}: {result!r}")
+    print(len(failures), "malformed descriptors rejected")
+
+
 def runtime_abi(text, kind):
     signatures = {}
     for line in text.splitlines():
-        if not line.startswith(kind + ' ') or '@gc_' not in line:
+        if not line.startswith(kind + ' ') or not ('@gc_' in line or '@gocaml_runtime_init(' in line):
             continue
         prefix, rest = line.split('@', 1)
         name, params = rest.split('(', 1)

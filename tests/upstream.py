@@ -57,13 +57,16 @@ def fetch(name, offline):
 
 
 def exercise(name, archive, compiler, work):
-    # Allow --fetch-only on Windows. Execution is Linux/amd64.
-    from runner import ENV, Result, run
+    from runner import ENV, EXE_SUFFIX, Result, run
     env = {k: ENV[k] for k in ("PATH", "LC_ALL", "GOENV", "GOFLAGS", "GOWORK", "GOTOOLCHAIN",
                               "CGO_ENABLED", "GOPROXY", "GOMAXPROCS", "GOOS", "GOARCH", "GOAMD64")}
     home = work / "home"
     home.mkdir()
     env.update(HOME=str(home), USER="compiler", GOCACHE=str(Path.home() / ".cache" / "go-build"))
+    if os.name == "nt":
+        for key in ("SystemRoot", "ComSpec", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"):
+            env[key] = os.environ[key]
+        env["GOCACHE"] = str(Path(os.environ["LOCALAPPDATA"]) / "go-build")
 
     if name == "goawk":
         with zipfile.ZipFile(archive) as z:
@@ -99,7 +102,7 @@ def exercise(name, archive, compiler, work):
     passed = True
     levels = ["go"] if compiler is None else ["go", "-O0", "-O2"]
     for level in levels:
-        exe = work / f"out-{level}"
+        exe = work / f"out-{level}{EXE_SUFFIX}"
         cmd = (["go", "build", "-o", exe, reference_input] if level == "go"
                else [compiler, level, "-o", exe, source])
         compiled = run(cmd, package, compiling=True, env=env)
@@ -125,7 +128,8 @@ def exercise(name, archive, compiler, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", choices=TARGETS)
-    parser.add_argument("--compiler", default=HERE.parent / "gocaml", type=Path)
+    from runner import DEFAULT_COMPILER
+    parser.add_argument("--compiler", default=DEFAULT_COMPILER, type=Path)
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--fetch-only", action="store_true")
@@ -133,6 +137,12 @@ def main():
     compiler = None if args.reference_only else args.compiler.resolve()
     if not args.fetch_only and compiler and not os.access(compiler, os.X_OK):
         parser.error(f"compiler missing or not executable: {compiler}")
+    if not args.fetch_only:
+        from stdlib_survey import require_version
+        try:
+            require_version()
+        except (OSError, RuntimeError, OverflowError) as error:
+            parser.error(str(error))
     passed = True
     for name in [args.project] if args.project else TARGETS:
         path = fetch(name, args.offline)

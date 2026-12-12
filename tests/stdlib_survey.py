@@ -10,7 +10,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from runner import ENV, ROOT, run
+from runner import DEFAULT_COMPILER, ENV, EXE_SUFFIX, ROOT, run
 
 
 VERSION = "go1.22.12"
@@ -46,7 +46,8 @@ def go(*args, cwd=ROOT, seconds=60):
 def require_version():
     version = go("env", "GOVERSION").strip()
     if version != VERSION:
-        raise RuntimeError(f"need {VERSION} on PATH, found {version}")
+        source = "GO122 or build.cmd setup" if os.name == "nt" else "PATH"
+        raise RuntimeError(f"need {VERSION} via {source}, found {version}")
 
 
 def inventory():
@@ -83,9 +84,28 @@ def blank_imports(packages):
     return ("\n".join(lines) + "\n").encode("utf8")
 
 
+def build_imports(path, work, output):
+    """Keep the CGO=0 result separate from the Windows external-link check."""
+    result = run(["go", "build", "-o", output, path], work, compiling=True, seconds=300)
+    if result.rc == 0 and output.is_file():
+        return {"CGO_ENABLED=0": "linked"}
+    # The pinned Windows runtime/race object references the native Sleep
+    # import. Only this specific failure permits a second reference build.
+    known = b'internal error: import symbol "__imp_Sleep" with no underlying sym'
+    if not (os.name == "nt" and result.rc == 1 and not output.exists()
+            and result.err.splitlines()[-1:] == [known]):
+        raise RuntimeError(f"Go joint import build failed: {result.summary()}")
+    external = run(["go", "build", "-ldflags=-linkmode=external -extldflags=-lsynchronization",
+                    "-o", output, path], work, compiling=True, seconds=300, extra_env={"CGO_ENABLED": "1"})
+    if external.rc or not output.is_file():
+        raise RuntimeError(f"Go external import build failed: {external.summary()}")
+    return {"CGO_ENABLED=0": result.err.decode("utf8", "replace"), "CGO_ENABLED=1": "linked"}
+
+
 def probe(compiler, work, files):
     try:
-        result = run([compiler, "--check", *files], work, compiling=True, seconds=15)
+        result = run([compiler, "--check", *files], work, compiling=True, seconds=15,
+                     extra_env={"PATH": ""})
     except (TimeoutError, OverflowError) as exc:
         return dict(status="limit", reason=str(exc))
     if result.rc == 0 and not result.err:
@@ -142,8 +162,9 @@ def survey(compiler, jobs, api_report):
     # package. Do not run the aggregate or claim this exercises the APIs.
     with TemporaryDirectory(prefix="gocaml-std-go-") as directory:
         work = Path(directory)
-        (work / "main.go").write_bytes(blank_imports(public))
-        go("build", "-o", "imports", "main.go", cwd=work, seconds=300)
+        path = work / "main.go"
+        path.write_bytes(blank_imports(public))
+        reference = build_imports(path, work, work / ("imports" + EXE_SUFFIX))
     tasks = [(compiler, name, row) for name, row in items.items()]
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         items = dict(pool.map(inspect, tasks))
@@ -151,7 +172,7 @@ def survey(compiler, jobs, api_report):
         raise RuntimeError("compiler or standard library changed during survey, rerun")
     summary = dict(total=len(items), groups=dict(Counter(v["group"] for v in items.values())),
                    selected_go_files=sum(len(row["go_files"]) for row in items.values()),
-                   go_blank_imports_linked=len(public))
+                   go_blank_imports_linked=len(public), reference=reference)
     if api_report:
         summary["link_imports"], summary["fixtures"] = merge_api_report(
             items, api_report, fingerprint, library_hashes)
@@ -159,7 +180,11 @@ def survey(compiler, jobs, api_report):
         if summary["link_imports"]:
             print("Joint blank import execution", summary["link_imports"])
     print(f"{VERSION} {TARGET} std packages: {len(items)} {summary['groups']}")
-    print(f"Survey importability check: Go linked all {len(public)} public packages")
+    for mode, result in reference.items():
+        if result == "linked":
+            print(f"Survey importability check: Go {mode} linked all {len(public)} public packages")
+        else:
+            print(f"Go {mode} joint import linker failure: {result.splitlines()[-1]}")
     issues = []
     joint = summary.get("link_imports")
     if joint is not None and (joint.get("status") != "passed" or joint.get("count") != len(public)
@@ -199,7 +224,7 @@ def survey(compiler, jobs, api_report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--json", type=Path, help="write package-level observations")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--api-report", type=Path, help="merge a matching stdlib.py --json run")

@@ -1,4 +1,4 @@
-(* Go source layout for linux/amd64. Do not expose LLVM's private layouts
+(* Go source layout for linux/amd64 and windows/amd64. Do not expose LLVM's private layouts
    (notably the four-word slice) via unsafe.Sizeof or unsafe.Offsetof. *)
 open Ir
 open Diagnostic

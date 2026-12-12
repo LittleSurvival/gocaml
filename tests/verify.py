@@ -11,7 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from generate_slices import programs as slice_programs
-from runner import ROOT, build, run
+from runner import DEFAULT_COMPILER, EXE_SUFFIX, ROOT, build, run
+from stdlib_survey import require_version
 
 HERE = ROOT / "tests"
 # Keep this list explicit so regressions cannot silently remove accepted inputs.
@@ -76,7 +77,7 @@ def examples(suite):
         for path in sorted((location / suite / category).glob("*")):
             files = sorted(path.glob("*.go")) if path.is_dir() else [path]
             if files and all(f.suffix == ".go" for f in files):
-                yield Case(str(path.relative_to(location)),
+                yield Case(path.relative_to(location).as_posix(),
                            {f.name: f.read_bytes() for f in files}, category == "invalid")
 
 
@@ -138,7 +139,7 @@ def check(case, compiler, work):
                 raise Failure(f"{exe.name}-golden", f"upstream .out mismatch {combined.summary()}")
         return result
 
-    oracle = work / "oracle"
+    oracle = work / ("oracle" + EXE_SUFFIX)
     ref = build(None, files, oracle, None)
     if case.invalid:
         if ref.rc <= 0 or not DIAG.search(ref.err):
@@ -163,7 +164,7 @@ def check(case, compiler, work):
     elif checked.rc:
         raise Failure("check", checked.summary())
     for flag in ("-O0", "-O2"):
-        output = work / flag[1:]
+        output = work / (flag[1:] + EXE_SUFFIX)
         output.unlink(missing_ok=True)
         actual = build(compiler, files, output, flag)
         if case.invalid:
@@ -231,7 +232,7 @@ def verify(arg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--suite", action="append",
                         choices=("core", "official", "challenge", "semantic", "range", "named", "compile",
@@ -248,6 +249,10 @@ def main():
         parser.error(f"compiler missing or not executable: {compiler}")
     if args.jobs < 1 or min(args.fuzz, args.slice_fuzz) < 0:
         parser.error("expected positive jobs and nonnegative fuzz count")
+    try:
+        require_version()
+    except (OSError, RuntimeError, OverflowError) as error:
+        parser.error(str(error))
     cases = []
     for suite in args.suite or ["core"]:
         batch = list(examples(suite))

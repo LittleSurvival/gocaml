@@ -1,10 +1,27 @@
 # 標準庫驗證
 
-[逐套件清單](PACKAGES.md)列出實測結果，[測試原始碼](../../tests/stdlib/)依呼叫、常量與反例分組。建置及支援範圍見[標準庫支援](README.md)。
+[Windows 逐套件清單](PACKAGES.windows.md)和 [Linux 逐套件清單](PACKAGES.md)列出實測結果，[測試原始碼](../../tests/stdlib/)依呼叫、常量與反例分組。建置及支援範圍見[標準庫支援](README.md)。
 
-目標為 Linux amd64、GOAMD64=v1、CGO_ENABLED=0 的 Go 1.22.12 參考實作。這個設定選定使用者能匯入的套件與檔案。連結 gocaml 的標準庫封裝另需 cgo，兩者的型別或行為差異要實際驗證。
+目標為 Windows 及 Linux 的 amd64、GOAMD64=v1、CGO_ENABLED=0 的 Go 1.22.12 參考實作。這個設定選定使用者能匯入的套件與檔案。連結 gocaml 的標準庫封裝另需 cgo，兩者的型別或行為差異要實際驗證。
 
-## 重跑
+## Windows 重跑
+
+依[安裝說明](../INSTALL.md)執行 `.\build.cmd setup`。`.\build.cmd test-full` 會建置並核對 Windows 清單。若只想重跑逐套件檢查，可在建置後執行下列命令。
+
+```powershell
+python -X utf8 tests\stdlib.py --link-imports --json _windows\stdlib-api.json
+python -X utf8 tests\stdlib_survey.py --api-report _windows\stdlib-api.json --json _windows\stdlib-survey.json
+python -X utf8 tests\stdlib_examples.py --json _windows\stdlib-examples.json
+python -X utf8 tests\stdlib_report.py
+```
+
+Windows 上 Go 1.22.12 的內部連結器在同時匯入 162 個公開套件時，會因 runtime/race 物件的 `__imp_Sleep` 符號失敗。僅在參考編譯明確傳回此錯誤、退出 1 且未產生檔案時，測試會記錄原錯誤並以 `CGO_ENABLED=1` 和 `-ldflags="-linkmode=external -extldflags=-lsynchronization"` 建置完全相同的空白程式。兩筆結果保留在 `link_imports.reference` 和調查結果的 `summary.reference`。清單和個別標準庫 API 案例沿用 `CGO_ENABLED=0`，gocaml 本身以兩層最佳化獨立建置並執行。
+
+執行 `python -X utf8 tests\windows.py` 可單獨重現。只匯入 runtime/race 就會觸發上述錯誤。移除它後其餘 161 個套件須一起通過 `CGO_ENABLED=0` 的 Go 參考執行，兩組程式也都須在 gocaml 的 -O0、-O2 通過。
+
+完整測試會比對已提交的清單。審查報告後，若須更新 Windows 清單，使用 `python -X utf8 tests\stdlib_report.py --output docs\stdlib\PACKAGES.windows.md`。
+
+## Linux 重跑
 
 從專案根目錄執行。需要 Python 3.10 以上、Linux pidfd、Go 1.22.12 和已建置的 gocaml。測試僅限受信任程式，執行器的資源限制無法隔離檔案或網路權限。
 
@@ -24,15 +41,17 @@ python3 -B tests/stdlib_survey.py --api-report "$out/api.json" --json "$out/surv
 
 | 檢查 | 輸入與判定 |
 | --- | --- |
-| 使用者匯入 | `go list -json std` 取得 288 個套件。優先分類 vendor 18 個，再分類路徑含 internal 的 108 個。公開套件必須恰有 162 個。survey 由 Go 聯合建置 162 個空白匯入，gocaml 對每個套件分別執行 `--check`。stdlib.py 的 `--link-imports` 另以 Go、gocaml -O0 和 -O2 建置並執行同一份聯合匯入的空白 main。 |
+| 使用者匯入 | `go list -json std` 在 Linux 取得 288 個套件，Windows 取得 290 個。優先分類各 18 個 vendor，再分類路徑含 internal 的 108 或 110 個。公開套件必須恰有 162 個。survey 由 Go 聯合建置 162 個空白匯入，gocaml 對每個套件分別執行 `--check`。stdlib.py 的 `--link-imports` 另以 Go、gocaml -O0 和 -O2 建置並執行同一份聯合匯入的空白 main。 |
 | API 呼叫及常量 | 每個正例分別以 Go 建置執行，再用 gocaml 做 `--check`、`-O0` 和 `-O2`。三個執行結果須正常退出，且 stdout、stderr 逐位元組一致。輔助匯入以 `// helper` 標出，不累計受測套件。每套件至少一項通過與所選項目全部通過分列。 |
-| 標準庫原始碼 | survey 將一個套件選中的全部 `GoFiles` 一起交給 gocaml `--check`。285 個套件有 Go 來源，3 個僅有測試檔。組合語言、嵌入資料和 syso 等額外檔案另列，沒有編譯、連結或執行整包標準庫及其上游測試。 |
+| 標準庫原始碼 | survey 將一個套件選中的全部 `GoFiles` 一起交給 gocaml `--check`。Linux 有 285 個套件提供 Go 來源，Windows 有 287 個，另各有 3 個沒有 GoFiles。組合語言、嵌入資料和 syso 等額外檔案另列，沒有編譯、連結或執行整包標準庫及其上游測試。 |
 
 聯合執行會觸發套件初始化。Go 1.22.12 的 net/http/pprof 和 expvar 僅註冊處理函式，空白 main 沒有啟動伺服器。三份產物都須退出 0，stdout 和 stderr 皆為空。JSON 的 `link_imports.executed` 記錄執行過的版本。匯入驗證不能推論個別 API 可用。
 
 任一公開套件的空白匯入被拒絕、合併的聯合執行驗證不完整、崩潰、超過限制或未定位失敗，都會使 survey 失敗。原始碼整包檢查的一般拒絕則留下首筆診斷供後續修復。差分的通過與否由 stdlib.py 退出狀態判定。每個負例的 `// ERROR` 指定首個錯誤行，Go 與 gocaml 須各自拒絕且不產生輸出檔，未要求相同的錯誤字句。
 
 ## 252 份候選案例
+
+以下依原始檔所在目錄計數。Windows 的 `log/syslog` 套件只有 `doc.go`。其呼叫和常量案例在 Windows 依 `syslog.` 的使用行驗證拒絕，故 Windows 結果為 183 份呼叫、20 份常量與 49 份定位反例。
 
 `--list` 逐行輸出測試檔與目標套件。可用 `--filter bytes` 選檔名或套件路徑，或以 `--kind calls`、`--kind constants`、`--kind invalid` 選組。每個正例檔名將匯入路徑的斜線換成底線。
 

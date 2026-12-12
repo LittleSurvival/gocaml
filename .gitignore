@@ -1,4 +1,5 @@
 _build/
+_windows/
 _stdlib/
 .tools/
 gocaml
@@ -9,5 +10,8 @@ gocaml.tmp
 *.a
 __pycache__/
 a.out
+a.exe
+a.obj
+a.s
 *.bc
 *.ll

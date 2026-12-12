@@ -23,7 +23,7 @@ let options = [
   "-O0", Arg.Clear optimize, " Disable LLVM optimizations (default)";
   "-O2", Arg.Set optimize, " Enable the LLVM O2 pipeline";
   "-o", Arg.String (fun path -> dest := Some path), "PATH Output path";
-  "--version", Arg.Unit (fun () -> print_endline "gocaml dev (linux/amd64, Go 1.22 target)"; exit 0),
+  "--version", Arg.Unit (fun () -> Printf.printf "gocaml dev (%s, Go 1.22 target)\n" Target.name; exit 0),
   " Print target information"
 ]
 
@@ -38,6 +38,7 @@ let write path data =
     output_string ch data; close_out ch)
 
 let run ?(stdin=Unix.stdin) prog args =
+  let prog = Target.tool prog in
   let pid = Unix.create_process prog (Array.of_list (prog::args))
     stdin Unix.stdout Unix.stderr in
   match snd (Unix.waitpid [] pid) with
@@ -45,37 +46,53 @@ let run ?(stdin=Unix.stdin) prog args =
   | Unix.WEXITED n -> failwith (Printf.sprintf "%s exited with status %d" prog n)
   | _ -> failwith (prog ^ " interrupted")
 
-let temporary ?temp_dir ext f =
-  let path = Filename.temp_file ?temp_dir "gocaml-" ext in
+let temporary ?(temp_dir=Filename.get_temp_dir_name ()) ext f =
+  let path = Filename.temp_file ~temp_dir:(Target.path temp_dir) "gocaml-" ext in
   Fun.protect ~finally:(fun () -> try Sys.remove path with Sys_error _ -> ()) (fun () -> f path)
+
+(* The PE export table records the executable's basename. Keep it stable
+   across builds without sharing a linker output between concurrent jobs. *)
+let staged_output dir f =
+  temporary ~temp_dir:dir ".part" (fun path ->
+    if not (Sys.win32 && !mode=Executable) then f path else
+    let subdir = path ^ ".d" in
+    Unix.mkdir subdir 0o700;
+    let exe = Filename.concat subdir "program.exe" in
+    Fun.protect ~finally:(fun () ->
+      if Sys.file_exists exe then Sys.remove exe;
+      Unix.rmdir subdir) (fun () -> f exe))
 
 let target () =
   match !dest, !mode with
   | Some path,_ -> path
   | None,Llvm -> "a.ll"
   | None,Assembly -> "a.s"
-  | None,Object -> "a.o"
-  | _ -> "a.out"
+  | None,Object -> if Sys.win32 then "a.obj" else "a.o"
+  | _ -> if Sys.win32 then "a.exe" else "a.out"
 
-let emit (program:Ir.program) =
-  let handle (v:Ir.var) = match v.ty with Ir.Handle _ -> true | _ -> false in
-  let needs_std = List.exists handle program.globals || List.exists (fun f ->
-    List.exists handle (f.Ir.params @ f.locals) ||
-    match f.body with [Ir.Bridge _] -> true | _ -> false) program.funcs in
-  let libraries = if needs_std && !mode=Executable then (
+(* Windows accepts different spellings for the same file. Also protect
+   package sources and hard links before replacing any existing output. *)
+let identity path =
+  let s = Unix.stat path in
+  if s.st_ino <> 0 then `Id (s.st_dev,s.st_ino)
+  else `Path (Unix.realpath path)
+
+let emit inputs (program:Ir.program) =
+  let libraries = if Ir.needs_std program && !mode=Executable then (
     let archive = Catalog.archive () in
-    if not (Sys.file_exists archive) then failwith "standard library missing (run make stdlib)";
-    [archive;"-pthread";"-lm";"-ldl"]) else [] in
+    if not (Sys.file_exists archive) then
+      failwith ("standard library missing (run " ^ Target.build_sdk ^ ")");
+    archive :: Target.sdk_libraries) else [] in
   let out = target () in
   let stream = out="-" && (!mode=Llvm || !mode=Assembly) in
   if out="-" && not stream then failwith "-o - requires --emit-llvm or -S";
+  let out = if stream then out else Target.path out in
   if not stream && Sys.file_exists out then (
-    let path = Unix.realpath out in
-    if List.exists (fun f -> Unix.realpath f = path) !files then
+    if Hashtbl.mem inputs (identity out) then
       failwith "output would overwrite an input file";
     if (Unix.stat out).st_kind <> Unix.S_REG then failwith "output must be a regular file");
   let dir = if stream then Filename.get_temp_dir_name () else Filename.dirname out in
-  temporary ~temp_dir:dir ".part" (fun output ->
+  staged_output dir (fun output ->
     temporary ".ll" (fun source ->
       write source (Llvm.emit ~optimize:!optimize program);
       let passes = if !optimize then "verify,default<O2>,verify" else "verify" in
@@ -100,8 +117,9 @@ let emit (program:Ir.program) =
                codegen ir "obj" obj;
                temporary ".o" (fun runtime ->
                  write runtime Runtime_data.object_code;
-                 run "clang" ([obj;runtime] @ libraries @ ["-o";output])))));
-      if stream then print_string (read output) else Unix.rename output out))
+                 run "clang" (Target.link_flags @ [obj;runtime] @ libraries @ ["-o";output])))));
+      if stream then (set_binary_mode_out stdout true; print_string (read output))
+      else Unix.rename output out))
 
 let compile () =
   Arg.parse options (fun f -> files := f :: !files) "Usage: gocaml [options] FILE.go ...";
@@ -110,11 +128,12 @@ let compile () =
   let errors = ref false in
   let seen = Hashtbl.create 16 in
   let parse file =
-    let path = Unix.realpath file in
+    let native = Target.path file in
+    let path = identity native in
     if Hashtbl.mem seen path then
       Diagnostic.error {file;line=1;column=1} "duplicate input file";
     Hashtbl.add seen path ();
-    match Parser.parse_all file (read file) with
+    match Parser.parse_all file (read native) with
     | Ok tree -> Some tree
     | Error diagnostics ->
         errors := true;
@@ -126,7 +145,7 @@ let compile () =
   if !errors then exit 1;
   let program = Sema.compile ~packages ~executable:(!mode<>Check) inputs |> Erase.program in
   Verify.check program;
-  if !mode<>Check then emit program
+  if !mode<>Check then emit seen program
 
 let () =
   let die msg = prerr_endline msg; exit 1 in

@@ -189,7 +189,7 @@ let method_call c at (receiver:I.expr) addressable name args =
   let actuals = arguments at sg args in
   bridge c at ("M:"^name) (receiver::actuals) (List.map (C.resolve at) sg.results)
 
-let effect c at key args =
+let effect_call c at key args =
   let sg,args = bridge c at key args [] in
   I.Invoke(sg.symbol,args,[])
 

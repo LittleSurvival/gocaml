@@ -3,12 +3,13 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 from tempfile import TemporaryDirectory
 
-from runner import ENV, ROOT, run
+from runner import DEFAULT_COMPILER, ENV, EXE_SUFFIX, run
 from stdlib_survey import TARGET, VERSION, digest, go, library_digests, require_version
 
 
@@ -66,7 +67,7 @@ def extract(root, package, name):
     helper = "os" if name == "ExampleBuffer_Bytes" else "fmt"
     header = f'package main\nimport "{package}"\nimport "{helper}"\n'.encode()
     source = header + body + f"func main() {{ {name}() }}\n".encode()
-    record = dict(package=package, name=name, source=str(path), line=line,
+    record = dict(package=package, name=name, source=path.as_posix(), line=line,
                   sha256=sha256(body).hexdigest(), expected=expected)
     return record, source, body
 
@@ -82,14 +83,14 @@ def execute(task):
                            ("-O2", [compiler, "-O2"])]:
             stage = "compile"
             try:
-                binary = work / label.lstrip("-")
-                env = OFFLINE if label == "Go" else dict(OFFLINE, PATH=str(tools))
+                binary = work / (("reference" if label == "Go" else label[1:]) + EXE_SUFFIX)
+                env = OFFLINE if label == "Go" else dict(OFFLINE, PATH=tools)
                 built = run([*cmd, "-o", binary, "main.go"], work, compiling=True,
                             seconds=45, extra_env=env)
                 if built.rc or not binary.is_file():
                     raise ValueError(built.summary())
                 stage = "run"
-                actual = run([binary], work, seconds=5, extra_env=dict(OFFLINE, PATH=str(tools)))
+                actual = run([binary], work, seconds=5, extra_env=dict(OFFLINE, PATH=tools))
                 # Go's testing/example.go compares TrimSpace(stdout) with
                 # TrimSpace(Output). Also check exact bytes against the Go process.
                 if actual.rc or actual.err or actual.out.decode("utf8").strip() != record["expected"]:
@@ -108,7 +109,7 @@ def execute(task):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--json", type=Path, help="save provenance, output and failure details")
     args = parser.parse_args()
@@ -123,15 +124,23 @@ def main():
     report = dict(version=VERSION, target=TARGET, compiler=digest(compiler),
                   sdk=library_digests(compiler))
     with TemporaryDirectory(prefix="gocaml-example-tools-") as folder:
-        tools = Path(folder)
-        for name in ("opt", "llc", "clang", "ld"):
+        # WinLibs tools need their adjacent DLLs and MinGW sysroot. The
+        # Windows runner has already isolated these directories from Go.
+        windows = os.name == "nt"
+        tools = ENV["PATH"] if windows else folder
+        for name in ("opt", "llc", "clang", "ld.lld" if windows else "ld"):
             path = shutil.which(name, path=ENV["PATH"])
             if not path:
                 parser.error(f"required native tool missing: {name}")
-            (tools / name).symlink_to(path)
+            if not windows:
+                (Path(folder) / name).symlink_to(path)
+        if shutil.which("go", path=tools):
+            parser.error("Go found on the native tool PATH")
         tasks = [(record, source, compiler, tools) for record, source, _ in reviewed]
         with ProcessPoolExecutor(max_workers=args.jobs) as pool:
             records = list(pool.map(execute, tasks))
+    if digest(compiler) != report["compiler"] or library_digests(compiler) != report["sdk"]:
+        parser.error("compiler or standard library changed during testing, rerun")
     for case in records:
         print("PASS" if case["passed"] else "FAIL",
               f'{case["source"]}:{case["line"]}', case["name"])

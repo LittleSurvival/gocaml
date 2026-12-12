@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"go/ast"
@@ -24,7 +25,7 @@ import (
 func inventory(t *testing.T, cgo, target string) (map[string]bool, int) {
 	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "list", "-json", target)
 	cmd.Dir = filepath.Join(runtime.GOROOT(), "src")
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED="+cgo, "GO111MODULE=off")
+	cmd.Env = append(os.Environ(), "GOOS="+runtime.GOOS, "GOARCH=amd64", "CGO_ENABLED="+cgo, "GO111MODULE=off")
 	output, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +188,14 @@ func TestBindings(t *testing.T) {
 		!variables["V:os.Stdout"].CanSet() || nativeTypes["time.Time"].Name() != "Time" ||
 		nativeTypes["unsafe.Pointer"] == nil {
 		t.Fatal("ordinary SDK bindings")
+	}
+	if runtime.GOOS == "windows" {
+		result := call("syscall.UTF16FromString", "a台🦊")
+		if !result[1].IsNil() || !reflect.DeepEqual(result[0].Interface(), []uint16{97, 0x53f0, 0xd83e, 0xdd8a, 0}) ||
+			call("syscall.UTF16ToString", result[0].Interface())[0].String() != "a台🦊" ||
+			call("syscall.UTF16FromString", "a\x00b")[1].IsNil() {
+			t.Fatal("Windows UTF-16 conversion bindings")
+		}
 	}
 	if call("cmp.Compare#float64", 1.25, 3.0)[0].Int() != -1 ||
 		call("cmp.Compare#float32", float32(2.5), float32(1.75))[0].Int() != 1 ||
@@ -363,7 +372,9 @@ func TestCatalog(t *testing.T) {
 	for _, row := range []string{
 		"P\tio/fs\tfs", "T\tos.FileMode\tuint32\tio/fs.FileMode",
 		"C\tmath.MaxUint64\tuntyped int\t18446744073709551615",
-		"C\tos.DevNull\tuntyped string\t2f6465762f6e756c6c",
+		"C\tos.DevNull\tuntyped string\t" + hex.EncodeToString([]byte(os.DevNull)),
+		"C\truntime.GOOS\tstring\t" + hex.EncodeToString([]byte(runtime.GOOS)),
+		"C\truntime.GOARCH\tstring\t616d643634",
 		"F\tbytes.Runes\t[]uint8\t[]int32\t0", "F\tfmt.Println\t[]any\tint|error\t1",
 		"M\t*bytes.Buffer\tRead\t[]uint8\tint|error\t0", "I\t*bytes.Buffer\tio.Reader",
 		"I\tio.ReadCloser\tio.Reader", "I\t*io/fs.PathError\terror",
@@ -395,7 +406,8 @@ func TestCatalog(t *testing.T) {
 	ordinary := count["F"] - instances
 	t.Logf("catalog %v, %d ordinary functions, %d generic functions, %d instances; optional cgo %v",
 		count, ordinary, len(generic), instances, optional)
-	if ordinary != 1766 || count["P"] != 162 || count["F"]+optional["F"] != len(functions) ||
+	expected := map[string]int{"linux": 1766, "windows": 1767}
+	if ordinary != expected[runtime.GOOS] || count["P"] != 162 || count["F"]+optional["F"] != len(functions) ||
 		count["V"]+optional["V"] != len(variables) || count["T"]+optional["T"] != len(nativeTypes) {
 		t.Fatal("unexpected SDK coverage")
 	}

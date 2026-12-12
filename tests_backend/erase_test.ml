@@ -72,6 +72,14 @@ let () =
   assert (integer word && signed word && width word = 16);
   assert (not (integer row || integer more_text));
   let p = example true in
+  assert (not (needs_std p));
+  let foreign = { name="foreign"; params=[]; results=[]; locals=[];
+                  body=[Bridge "P:bytes"] } in
+  assert (needs_std {globals=[]; funcs=[foreign]});
+  assert (needs_std {globals=[{id=0; ty=Handle "error"; global=true}]; funcs=[]});
+  let no_error = { foreign with results=[Handle "error"];
+    body=[Return (Values [{ty=Handle "error"; op=Nil}])] } in
+  assert (needs_std {globals=[]; funcs=[no_error]});
   let machine = Erase.program p in
   assert (machine = example false);
   assert (Erase.program machine = machine);

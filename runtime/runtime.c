@@ -1,4 +1,4 @@
-/* C ABI for the single-threaded Linux/amd64 runtime. String values carry
+/* C ABI for the single-threaded amd64 runtime. String values carry
  * (data, byte length). The eight bytes preceding data hold a reference
  * count. A zero count denotes immutable static storage. NULL denotes empty.
  * memcpy avoids imposing a C alignment or effective-type constraint on LLVM
@@ -9,8 +9,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#endif
 
-_Static_assert(sizeof(size_t) == 8 && sizeof(void *) == 8, "requires LP64");
+_Static_assert(sizeof(size_t) == 8 && sizeof(void *) == 8, "requires 64-bit pointers and size_t");
 
 static _Noreturn void panic(const char *message) {
     fprintf(stderr, "panic: runtime error: %s\n", message);
@@ -283,7 +290,73 @@ uint64_t gc_decode(const unsigned char *p, uint64_t len, int32_t width_only) {
 
 static FILE *stream(int32_t err) { return err ? stderr : stdout; }
 
+#ifdef _WIN32
+/* PE does not use the ELF weak SDK hooks. The module entry supplies either
+ * both callbacks or neither, before even the first global allocation. */
+typedef uint64_t (*backing_fn)(uint64_t);
+static backing_fn gocaml_backing;
+static unpin_fn gocaml_unpin;
+static HANDLE console[2];
+
+void gocaml_runtime_init(backing_fn alloc, unpin_fn unpin) {
+    if (!!alloc != !!unpin)
+        panic("incomplete SDK allocation hooks");
+    gocaml_backing = alloc;
+    gocaml_unpin = unpin;
+    for (int err = 0; err <= 1; ++err) {
+        FILE *file = stream(err);
+        int fd = _fileno(file);
+        if (fd < 0)
+            continue; /* A process can start without this standard handle. */
+        if (_setmode(fd, _O_BINARY) == -1)
+            panic("cannot set binary output mode");
+        HANDLE h = (HANDLE)_get_osfhandle(fd);
+        DWORD mode;
+        if (GetConsoleMode(h, &mode)) {
+            /* Keep ASCII stdio writes ordered with direct Unicode writes. */
+            if (setvbuf(file, NULL, _IONBF, 0))
+                panic("cannot configure console output");
+            console[err] = h;
+        }
+    }
+}
+
+/* Only real consoles accept WriteConsoleW. Decode whole UTF-8 sequences
+ * and never split a surrogate pair at a chunk boundary. Pipes and files
+ * receive the original bytes, including malformed UTF-8, NUL and LF. */
+static void console_string(HANDLE h, const unsigned char *data, uint64_t len) {
+    WCHAR text[1024];
+    while (len) {
+        DWORD n = 0;
+        while (len && n < 1023) {
+            uint32_t rune = (uint32_t)gc_decode(data, len, 0);
+            uint64_t width = rune < 0x80 ? 1 : gc_decode(data, len, 1);
+            data += width;
+            len -= width;
+            if (rune >= 0x10000) {
+                rune -= 0x10000;
+                text[n++] = (WCHAR)(0xd800 + (rune >> 10));
+                rune = 0xdc00 + (rune & 0x3ff);
+            }
+            text[n++] = (WCHAR)rune;
+        }
+        for (DWORD pos = 0; pos < n;) {
+            DWORD written;
+            if (!WriteConsoleW(h, text + pos, n - pos, &written, NULL) || !written)
+                panic("cannot write to console");
+            pos += written;
+        }
+    }
+}
+#endif
+
 void gc_print_string(int32_t err, const unsigned char *data, uint64_t len) {
+#ifdef _WIN32
+    if (console[!!err]) {
+        console_string(console[!!err], data, len);
+        return;
+    }
+#endif
     if (len)
         fwrite(data, 1, len, stream(err));
 }
@@ -324,8 +397,10 @@ static uint64_t max_elements(uint64_t width) {
  * Library-enabled programs may lend this backing to a Go object that retains
  * it after the call. A zeroed pinned allocation keeps that lifetime visible
  * to the Go collector even after the last native reference goes away. */
+#ifndef _WIN32
 extern uint64_t gocaml_backing(uint64_t nbytes) __attribute__((weak));
 extern void gocaml_unpin(uint64_t data) __attribute__((weak));
+#endif
 
 static unsigned char *backing(uint64_t capacity, uint64_t width) {
     if (capacity > max_elements(width))
@@ -532,7 +607,7 @@ void gocaml_import(void *out, const uint64_t *s, uint64_t tag, uint64_t array_le
     if (s[4] && (tag < 100 || tag >= 200))
         panic("unexpected bridge owner");
     if (tag < 100 && tag != 13) {
-        /* Linux/amd64 is little-endian. The low bytes are the integer
+        /* amd64 is little-endian. The low bytes are the integer
          * representation or the original IEEE-754 bits. A handle arrives
          * with one owned reference, so there is no retain here. */
         if (tag == 12 && s[1] > 1)

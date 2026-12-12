@@ -1,5 +1,16 @@
 # 技術依據
 
+## Windows x64
+
+- 依 [Microsoft x64 呼叫慣例](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) 設定 LLVM triple。以同個 C 執行期的 Clang IR 與生成宣告核對 ABI。COFF 下由入口明確傳入釘選函式，核心程式可完全離開 SDK。
+- Windows 連結參考 [Go 1.22.12 的 c-archive 測試](https://github.com/golang/go/blob/go1.22.12/src/cmd/cgo/internal/testcarchive/carchive_test.go)，加入 `ntdll`、`ws2_32`、`winmm`。實測完整 SDK 另需 `synchronization`。選用 [LLD](https://lld.llvm.org/windows_support.html)，因 GNU ld.bfd 在非系統字碼頁檔名會遺失字元。固定 PE 輸出 basename、關閉連結時間戳、以 llvm-ar 封裝，驗證不同路徑及重複建置結果。
+- 依 [Windows 路徑限制](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)，接近限制的輸出目錄在建立暫存檔前轉成延伸絕對路徑。依 [Windows 堆疊保留機制](https://learn.microsoft.com/en-us/windows/win32/procthread/thread-stack-size)，調高執行檔的保留量到 8 MiB，實測 71 層各含 4096 個 int 的陣列呼叫在預設 1 MiB 下會溢位。
+- [WriteConsoleW](https://learn.microsoft.com/en-us/windows/console/writeconsole) 處理互動主控台，重導時用 binary mode，保留 UTF-8、非法位元組、NUL 和 LF。以獨立原生主控台及管線核對。
+- 使用 [Windows 原生 opam](https://ocaml.org/docs/ocaml-on-windows) 建置 OCaml 和相依套件，MinGW 靜態 GMP 讓編譯器不依賴開發環境 DLL。選用 [WinLibs](https://github.com/brechtsanders/winlibs_mingw/releases/tag/14.2.0posix-12.0.0-ucrt-r3) 同時提供 LLVM 工具、LLD 與 cgo 所需的 GNU 相容環境。下載位置、版本與 SHA-256 見 [setup_windows.py](../../scripts/setup_windows.py)。
+- 實測 Python 3.14 的 `TemporaryDirectory` 權限只允許少數帳號存取。在同一 NTFS 磁碟區搬移後，程式和 SDK 仍保留原權限。因此安裝暫存目錄由目的地繼承 ACL，使用 `icacls /save` 核對一般使用者的讀取與執行權限。
+
+## 共用編譯流程
+
 - 以 Go 1.22.12 驗證，對照 [Go 規格](https://go.dev/ref/spec)、[1.22 迴圈變更](https://go.dev/blog/loopvar-preview)、同版 GOROOT/src/go 與 GOROOT/test。使用者程式的語法、型別、IR 與程式碼生成均由本專案和 LLVM 處理。
 - 固定 SDK 的目的在於先提供可使用的標準庫，同時讓前端獨立演進。用 [go/types](https://pkg.go.dev/go/types) 分別取得兩種 CGO 設定的簽章，交集為基準，runtime/cgo 單列。以 [c-archive](https://pkg.go.dev/cmd/go#hdr-Build_modes) 建置與使用者輸入無關的 Go 函式庫，透過 [reflect](https://pkg.go.dev/reflect) 呼叫並核對型別。代價是完整庫體積、初始化副作用及每次呼叫的轉換成本。
 - 依 [cgo 指標規則](https://pkg.go.dev/cmd/cgo#hdr-Passing_pointers) 與 [runtime.Pinner](https://pkg.go.dev/runtime@go1.22.12#Pinner)，含 Go 指標的值留在 Go 管理的代號表，純量切片允許釘選並在 C 端追蹤所有者。初版複製 `bytes.Buffer.Bytes()` 使後續寫入脫離原始緩衝區，故採共享儲存並加入別名與強制 GC 驗證。

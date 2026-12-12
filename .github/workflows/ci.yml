@@ -1,4 +1,4 @@
-name: Linux compiler validation
+name: Native compiler validation
 on: [push, pull_request]
 permissions:
   contents: read
@@ -32,3 +32,29 @@ jobs:
           OCAMLPARAM='_,afl-instrument=1' dune build --build-dir "$build" bin/main.exe
           python3 tests/mutate.py --compiler "$build/default/bin/main.exe" --trials 512
           python3 tests/mutate.py --compiler "$build/default/bin/main.exe" --deep --trials 512 --seed 20261212
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare native OCaml, LLVM and Go 1.22.12
+        run: .\build.cmd setup
+      - name: Build and test Windows x64, SDK and installation
+        run: .\build.cmd test-full
+      - name: Run pinned Go Euler programs on Windows
+        run: |
+          python -X utf8 tests/upstream.py --project euler
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 tests/upstream.py --project collatz
+      - name: Preserve differential results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-amd64-results
+          path: _windows/stdlib-*.json
+          if-no-files-found: warn

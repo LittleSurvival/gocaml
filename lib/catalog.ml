@@ -19,12 +19,26 @@ type catalog = {
 }
 
 let directory () =
-  match Sys.getenv_opt "GOCAML_STDLIB" with
-  | Some path -> path
-  | None -> Filename.concat (Filename.dirname (Unix.realpath Sys.executable_name)) "_stdlib"
+  let dir = match Sys.getenv_opt "GOCAML_STDLIB" with
+    | Some path -> path
+    | None ->
+        let exe = Unix.realpath (Target.path Sys.executable_name) in
+        Filename.concat (Filename.dirname exe) "_stdlib" in
+  Target.path dir
 let archive () = Filename.concat (directory ()) "libgocamlstd.a"
 let manifest () = Filename.concat (directory ()) "catalog.tsv"
 let split = function "" -> [] | s -> String.split_on_char '|' s
+
+(* GOOS and GOARCH are ordinary hex-encoded string constants in every
+   generated catalog. Reject a mismatched SDK even for --check. *)
+let check_target constants =
+  let matches key value =
+    let encoded = Buffer.create 16 in
+    String.iter (fun c -> Printf.bprintf encoded "%02x" (Char.code c)) value;
+    Hashtbl.find_opt constants key = Some ("string",Buffer.contents encoded) in
+  if not (matches "runtime.GOOS" Target.os && matches "runtime.GOARCH" Target.arch) then
+    failwith (Printf.sprintf "incompatible SDK target in %s (expected %s, run %s)"
+      (manifest ()) Target.name Target.build_sdk)
 
 let read_catalog () =
   let t = { packages=Hashtbl.create 180; types=Hashtbl.create 2048;
@@ -47,13 +61,21 @@ let read_catalog () =
     | ["A";name;size;align] -> Hashtbl.add t.layout name (int_of_string size,int_of_string align)
     | ["O";ty;name;offset] -> Hashtbl.add t.offsets (ty,name) (int_of_string offset)
     | ["I";ty;iface] -> Hashtbl.add t.implements (ty,iface) ()
-    | _ -> failwith ("malformed Go standard library catalog entry: " ^ line) in
+    | _ -> failwith "unrecognized entry" in
   let read path = In_channel.with_open_bin path (fun ch ->
-    try while true do row (input_line ch) done with End_of_file -> ()) in
+    let rec lines n =
+      match In_channel.input_line ch with
+      | None -> ()
+      | Some line ->
+          (try row line with Failure _ ->
+            failwith (Printf.sprintf "%s:%d: malformed Go standard library catalog entry" path n));
+          lines (n+1) in
+    lines 1) in
   if Sys.file_exists (manifest ()) then (
     read (manifest ());
     let extra = Filename.concat (directory ()) "catalog-cgo.tsv" in
-    if Sys.getenv_opt "CGO_ENABLED"=Some "1" && Sys.file_exists extra then read extra);
+    if Sys.getenv_opt "CGO_ENABLED"=Some "1" && Sys.file_exists extra then read extra;
+    check_target t.constants);
   t
 
 let data = lazy (read_catalog ())
@@ -63,7 +85,7 @@ let package at path =
   match Hashtbl.find_opt (get ()).packages path with
   | Some id -> id
   | None when not (Sys.file_exists (manifest ())) ->
-      error at "standard library unavailable for %S (run make stdlib)" path
+      error at "standard library unavailable for %S (run %s)" path Target.build_sdk
   | None -> error at "unsupported or inaccessible import %S" path
 
 let is_interface n =

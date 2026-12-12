@@ -173,7 +173,7 @@ and statement ?label c s =
        | Some collection ->
            let _,idx,elem = Foreign.index index.at collection (expression c index) in
            let value = Foreign.argument rhs.at elem (expression c rhs) in
-           [Foreign.effect c at "W:" [T.default at x;idx;value]])
+           [Foreign.effect_call c at "W:" [T.default at x;idx;value]])
   | Assign (left,("="|":=" as op),right) ->
       assign c at left (op=":=") (group ~count:(List.length left) c right)
   | Assign ([lhs],op,[rhs]) ->

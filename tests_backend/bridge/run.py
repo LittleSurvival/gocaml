@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent))
-from check import instrument, observe
+from check import check_malformed_owners, instrument, observe
 
 
 INVALID = b"0 0 0 0 -2147483648 0 -9223372036854775808 9223372036854775808\n"
@@ -25,7 +25,7 @@ def test(work):
     def invoke(*args, **kwargs):
         return run(args, cwd=work, check=True, timeout=60, **kwargs)
 
-    files = ["ir.ml", "erase.ml", "llvm.ml"]
+    files = ["target.ml", "ir.ml", "erase.ml", "llvm.ml"]
     for name in files:
         copy(ROOT / "lib" / name, work)
     copy(HERE / "program.ml", work)
@@ -36,23 +36,7 @@ def test(work):
            *sanitizer, HERE / "owners.c", ROOT / "runtime/runtime.c", "-o", "owners")
     invoke("./owners")
     print("weak allocator and owner table OK")
-    failures = {
-        "cap": "makeslice: cap out of range",
-        "tag": "invalid bridge result tag",
-        "offset": "invalid bridge slice offset",
-        "length": "invalid bridge slice size",
-        "alias": "invalid bridge slice alias",
-        "root": "invalid bridge slice alias",
-        "string": "unexpected bridge owner",
-        "callback": "invalid pinned bridge result",
-        "alignment": "invalid pinned bridge slice",
-    }
-    for case, reason in failures.items():
-        result = run(["./owners", case], cwd=work, capture_output=True, timeout=10)
-        expected = f"panic: runtime error: {reason}\n".encode()
-        if (result.returncode, result.stdout, result.stderr) != (2, b"", expected):
-            raise SystemExit(f"unsafe result for malformed {case}: {result!r}")
-    print(len(failures), "malformed descriptors rejected")
+    check_malformed_owners(work / "owners")
     for case, expected in [("bare", FLOATS), ("bridge", EXCHANGE)]:
         # The bare build deliberately links neither the Go library nor the stub.
         native = [ROOT / "runtime/runtime.c"]

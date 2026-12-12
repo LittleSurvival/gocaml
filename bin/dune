@@ -1,13 +1,39 @@
 (rule
  (targets runtime.o)
+ (enabled_if (<> %{os_type} Win32))
  (deps ../runtime/runtime.c)
  (action (run clang -std=c11 -O2 -fPIC -Wall -Wextra -Werror -c %{deps} -o %{targets})))
 
 (rule
+ (targets runtime.o)
+ (enabled_if (= %{os_type} Win32))
+ (deps ../runtime/runtime.c)
+ (action (run %{env:GOCAML_CLANG=clang} --target=x86_64-w64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c %{deps} -o %{targets})))
+
+(rule
  (targets runtime_data.ml)
  (deps runtime.o embed.py)
- (action (run python3 embed.py runtime.o %{targets})))
+ (action (run %{env:GOCAML_PYTHON=python3} embed.py runtime.o %{targets})))
+
+; FlexDLL normally resolves -lgmp to the import library. Keep the static
+; archive in its own search directory so the installed compiler needs no DLLs
+; from the build switch.
+(rule
+ (targets link.sexp libgmp.a)
+ (enabled_if (= %{os_type} Win32))
+ (deps windows_gmp.py)
+ (action
+  (progn
+   (run %{env:GOCAML_PYTHON=python} windows_gmp.py)
+   (write-file link.sexp "(-ccopt -Lbin -ccopt -link -ccopt -Wl,--no-insert-timestamp)"))))
+
+(rule
+ (targets link.sexp)
+ (enabled_if (<> %{os_type} Win32))
+ (action (write-file link.sexp "()")))
 
 (executable
  (name main)
+ (link_deps (glob_files libgmp.a))
+ (link_flags (:standard (:include link.sexp)))
  (libraries unix gocaml_core))

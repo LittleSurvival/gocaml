@@ -68,6 +68,10 @@ static void invalid(const char *kind) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    extern void gocaml_runtime_init(uint64_t (*)(uint64_t), void (*)(uint64_t));
+    gocaml_runtime_init(gocaml_backing, gocaml_unpin);
+#endif
     if (argc == 2)
         invalid(argv[1]);
     enum { N = 1024 };

@@ -1,9 +1,6 @@
-"""Linux test process control. Only run trusted fixtures; rlimits aren't a sandbox."""
+"""Native test process control. Resource limits are for trusted fixtures only."""
 import os
 from contextlib import nullcontext
-import resource
-import select
-import signal
 import subprocess
 import tempfile
 import time
@@ -12,9 +9,23 @@ from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parent.parent
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+DEFAULT_COMPILER = ROOT / ("_windows/bin/gocaml.exe" if EXE_SUFFIX else "gocaml")
 ENV = dict(os.environ, LC_ALL="C.UTF-8", GOENV="off", GOFLAGS="", GOWORK="off",
            GOTOOLCHAIN="local", CGO_ENABLED="0", GOPROXY="off", GOMAXPROCS="2",
-           GOOS="linux", GOARCH="amd64", GOAMD64="v1")
+           GOOS="windows" if EXE_SUFFIX else "linux", GOARCH="amd64", GOAMD64="v1")
+
+if os.name == "nt":
+    if __package__:
+        from . import runner_windows
+    else:
+        import runner_windows
+    GO = runner_windows.configure(ENV)
+else:
+    import resource
+    import select
+    import signal
+    GO = "go"
 
 
 class Result(NamedTuple):
@@ -31,6 +42,11 @@ def run(cmd, cwd, *, compiling=False, combined=False, seconds=None, metrics=None
     timeout = seconds or (60 if compiling else 3)
     mib = 1 << 20
     cap = mib * (128 if compiling else 1)
+    if os.name == "nt":
+        if cmd[0] in ("go", "go.exe"):
+            cmd = [GO, *cmd[1:]]
+        return Result(*runner_windows.execute(cmd, cwd, env | (extra_env or {}), compiling,
+                                              combined, timeout, metrics))
 
     def limits():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
