@@ -97,6 +97,10 @@ let compile ~executable files =
       define ~check_use:true imports id (lazy Import)) file.imports;
     let c = {serial; scopes=[imports;package]; locals=init_locals; deps=ref [];
              iota=None; results=[]; named=[]; in_loop=false; in_switch=false} in
+    List.iter (fun ((id,_) as a) ->
+      if id.it="init" || (id.it="main" && top.it="main") then
+        error id.at "invalid package declaration of %s" id.it;
+      constants := Expression.alias c package a :: !constants) file.aliases;
     List.iter (register (top.it="main") c package constants variables) file.globals;
     List.iter (fun fn ->
       let name = fn.name in
@@ -108,7 +112,7 @@ let compile ~executable files =
         | "init" | "_" -> incr serial; "$" ^ name.it ^ string_of_int !serial
         | n -> n in
       let sg = lazy (
-        let types = List.map (fun (_,t) -> declared_type c t) in
+        let types = List.map (fun (_,t) -> Expression.declared_type c t) in
         {symbol; inputs=types fn.params; outputs=types fn.results}) in
       if name.it <> "init" then define package name (lazy (Function (Lazy.force sg)));
       functions := (c,fn,sg) :: !functions) file.funcs;

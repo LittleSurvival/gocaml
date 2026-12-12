@@ -1,10 +1,10 @@
-type typ = Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr | Bool | String
+type typ = Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr | Bool | String | Array of int * typ
 let width = function
   | Int8 | Uint8 -> 8 | Int16 | Uint16 -> 16 | Int32 | Uint32 -> 32
   | Int | Uint | Int64 | Uint64 | Uintptr -> 64
-  | Bool | String -> invalid_arg "non-integer width"
+  | Bool | String | Array _ -> invalid_arg "non-integer width"
 let signed = function Int | Int8 | Int16 | Int32 | Int64 -> true | _ -> false
-let integer = function Bool | String -> false | _ -> true
+let integer = function Bool | String | Array _ -> false | _ -> true
 
 type var = { id : int; ty : typ; global : bool }
 type value = Number of Z.t | Boolean of bool | Bytes of string
@@ -12,6 +12,7 @@ type expr = { ty : typ; op : operation }
 and operation =
   | Const of value
   | Load of var
+  | Literal of (int * expr) list (* sparse array initializer in source order *)
   | Unary of string * expr
   | Binary of string * expr * expr
   | Convert of expr
@@ -24,7 +25,10 @@ and operation =
   | Before of var list * string * expr list * expr (* bind multiple results before evaluating expression *)
 type rhs = Values of expr list | Multi of string * expr list * typ list
 type printer = Print | Println | FmtPrint | FmtPrintln
+type target = Slot of var | Element of var * expr
 type stmt =
+  | Assign of target option list * rhs (* evaluate indices and RHS before stores *)
+  | Update of var * expr * string * expr (* array[index] op= rhs, op omits '=' *)
   | Set of var option list * rhs (* None discards, all evaluated before stores *)
   | Invoke of string * expr list * typ list (* discard results *)
   | Output of printer * expr list

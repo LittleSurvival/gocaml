@@ -1,0 +1,67 @@
+"""Exercise all output modes without installing Go tools in the compiler PATH."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import re
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILER = ROOT / 'gocaml'
+
+
+def check(work):
+    tools = work / 'tools'
+    tools.mkdir()
+    for name in ('opt', 'llc', 'clang', 'ld'):
+        (tools / name).symlink_to(shutil.which(name))
+    env = dict(os.environ, PATH=str(tools))
+    source = work / "測 試.go"
+    data = b'package main\nfunc main(){println("result",6*7)}\n'
+    source.write_bytes(data)
+
+    def compile_go(*args, ok=True):
+        p = subprocess.run([COMPILER, *args, source], capture_output=True,
+                           cwd=work, timeout=30, env=env)
+        if (p.returncode == 0) != ok:
+            raise AssertionError((args, p.returncode, p.stderr))
+        return p
+
+    def command(*args):
+        return subprocess.run(args, cwd=work, capture_output=True, check=True, timeout=30)
+
+    def verify_program(path):
+        result = command(path)
+        assert (result.stdout, result.stderr) == (b'', b'result 42\n')
+
+    compile_go('--check')
+    assert not (work / 'a.out').exists()
+    compile_go()
+    verify_program(work / 'a.out')
+    for flag in ('-O0', '-O2'):
+        ll = compile_go(flag, '--emit-llvm', '-o', '-').stdout
+        assert re.search(rb'(?m)^define (?:noundef )?i32 @main\(\)', ll)
+        out = work / "程式"
+        compile_go(flag, '-o', out)
+        verify_program(out)
+        for mode, name in [('-S', 'out.s'), ('-c', 'out.o')]:
+            compile_go(flag, mode, '-o', name)
+            command('clang', name, ROOT / 'runtime/runtime.c', '-o', out)
+            verify_program(out)
+    compile_go('-o', source, ok=False)
+    assert source.read_bytes() == data
+    source.write_text('package lib\nfunc Twice(x int) int {return 2*x}', encoding='utf8')
+    compile_go('--check')
+    compile_go(ok=False)
+    source.write_text('package main\nfunc main(){\n a := ;\n b := ;\n}', encoding='utf8')
+    previous = out.read_bytes()
+    result = compile_go('-o', out, ok=False)
+    assert result.stderr.count(b': error: ') >= 2, result.stderr
+    assert out.read_bytes() == previous
+    assert not list(work.glob('*.part'))
+    print("CLI modes, no-Go PATH, UTF-8, diagnostics, output preservation passed")
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory() as path:
+        check(Path(path))

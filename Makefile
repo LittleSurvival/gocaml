@@ -6,6 +6,7 @@ all:
 
 check: all
 	dune runtest
+	python3 integration/cli.py
 	sh tests_frontend/differential.sh
 	python3 tests/verify.py --suite core --suite official --suite challenge --suite semantic --fuzz 12
 

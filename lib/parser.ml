@@ -6,9 +6,22 @@ type state = {
   lexer : Lexer.t;
   mutable token : Lexer.token;
   mutable depth : int;
+  mutable named_literals : bool;
+  mutable braces : int;
+  mutable errors : (loc * string) list;
 }
 
-let bump p = p.token <- Lexer.next p.lexer
+(* Lexer errors are terminal: there may be no token to synchronize on. *)
+exception Abort of loc * string
+
+let bump p =
+  (match p.token.it with
+   | Symbol "{" -> p.braces <- p.braces + 1
+   | Symbol "}" -> p.braces <- max 0 (p.braces - 1)
+   | _ -> ());
+  match Lexer.next p.lexer with
+  | tok -> p.token <- tok
+  | exception Error (at,msg) -> raise (Abort (at,msg))
 let here p = p.token.at
 let is p sym = p.token.it = Symbol sym
 let eat p sym = if is p sym then (bump p; true) else false
@@ -39,6 +52,16 @@ let nested p f =
   p.depth <- p.depth - 1;
   x
 
+(* At the outer level of an if/for/switch header the brace after an
+   identifier opens the block, not a composite literal. Inside explicit
+   delimiters (T{}, f(T{}), a[T{}[0]]) literals are unambiguous again. *)
+let with_literals enabled p f =
+  let previous = p.named_literals in
+  p.named_literals <- enabled;
+  let result = f p in
+  p.named_literals <- previous;
+  result
+
 let nonempty_list p item =
   let rec loop items =
     let item = item p in
@@ -46,17 +69,19 @@ let nonempty_list p item =
   in
   loop []
 
-(* Argument and parameter lists alone permit a trailing comma. *)
-let parenthesized_list p item =
-  need p "(";
+(* Argument, parameter and literal element lists permit a trailing comma. *)
+let delimited_list p opening closing item =
+  need p opening;
   let rec loop acc =
-    if eat p ")" then List.rev acc
+    if eat p closing then List.rev acc
     else
       let v = item p in
       if eat p "," then loop (v::acc)
-      else (need p ")"; List.rev (v::acc))
+      else (need p closing; List.rev (v::acc))
   in
   loop []
+
+let parenthesized_list p item = delimited_list p "(" ")" item
 
 let precedence = function
   | "||" -> 1
@@ -67,6 +92,13 @@ let precedence = function
   | _ -> 0
 
 let rec expression p = nested p (binary 1)
+and inner_expression p = with_literals true p expression
+and elements p =
+  let item p =
+    let first = inner_expression p in
+    if eat p ":" then Some first, inner_expression p else None, first
+  in
+  delimited_list p "{" "}" item
 and binary minimum p =
   let rec loop left =
     match p.token.it with
@@ -90,15 +122,21 @@ and unary p =
 and atom p =
   let at = here p in
   let it = match p.token.it with
-    | Ident x -> bump p; Name x
+    | Ident x ->
+        bump p;
+        if p.named_literals && is p "{" then NamedLit ({at;it=x}, elements p)
+        else Name x
     | Number n -> bump p; Int n
     | RuneLit r -> bump p; Rune r
     | StringLit s -> bump p; String s
     | Symbol "(" ->
         bump p;
-        let x = expression p in
+        let x = inner_expression p in
         need p ")";
         Paren x
+    | Symbol "[" ->
+        let length, typ = array_head ~literal:true p in
+        ArrayLit (length,typ,elements p)
     | Symbol "func" -> error at "function literals are not supported"
     | _ -> unexpected p "expression"
   in
@@ -107,7 +145,7 @@ and postfix p e =
   let at = e.at in
   match p.token.it with
   | Symbol "(" ->
-      let args = parenthesized_list p expression in
+      let args = parenthesized_list p inner_expression in
       nested p (fun p -> postfix p {at;it=Call (e,args)})
   | Symbol "." ->
       bump p;
@@ -115,10 +153,10 @@ and postfix p e =
       nested p (fun p -> postfix p {at;it=Selector (e,field)})
   | Symbol "[" ->
       bump p;
-      let first = if is p ":" then None else Some (expression p) in
+      let first = if is p ":" then None else Some (inner_expression p) in
       let operation =
         if eat p ":" then (
-          let last = if is p "]" then None else Some (expression p) in
+          let last = if is p "]" then None else Some (inner_expression p) in
           if is p ":" then error (here p) "three-index slices are not supported";
           Slice (e,first,last)
         ) else match first with
@@ -129,17 +167,32 @@ and postfix p e =
       nested p (fun p -> postfix p {at;it=operation})
   | _ -> e
 
-let expressions p = nonempty_list p expression
-
-let rec parse_type p =
+and array_head ~literal p =
+  need p "[";
+  let length =
+    if is p "]" then error (here p) "slice types are not supported"
+    else if is p "..." then (
+      if not literal then error (here p) "inferred array length requires a literal";
+      bump p; None
+    ) else Some (inner_expression p)
+  in
+  need p "]";
+  length, nested p parse_type
+and parse_type p =
   if eat p "(" then (
     let t = nested p parse_type in
     need p ")";
     t
-  ) else ident p
+  ) else if is p "[" then (
+    match array_head ~literal:false p with
+    | Some length,typ -> Array (length,typ)
+    | None,_ -> unexpected p "array length"
+  ) else Named (ident p)
+
+let expressions p = nonempty_list p expression
 
 let starts_type p =
-  match p.token.it with Ident _ | Symbol "(" -> true | _ -> false
+  match p.token.it with Ident _ | Symbol ("(" | "[") -> true | _ -> false
 
 (* After the first bare identifier, a comma may separate parameter names
    or unnamed types. An explicitly named parameter resolves this for the
@@ -147,7 +200,7 @@ let starts_type p =
 let parameters p =
   let param p =
     if is p "..." then error (here p) "variadic parameters are not supported";
-    if is p "(" then None, Some (parse_type p)
+    if is p "(" || is p "[" then None, Some (parse_type p)
     else
       let first = ident p in
       if starts_type p then Some first, Some (parse_type p)
@@ -163,8 +216,11 @@ let parameters p =
         (match current with
          | None -> error id.at "mixed named and unnamed parameters"
          | Some typ -> resolve current ((Some id,typ)::acc) rest)
-    | (None,Some id)::_ when named -> error id.at "mixed named and unnamed parameters"
-    | ((Some typ,None) | (None,Some typ))::rest -> resolve None ((None,typ)::acc) rest
+    | (None,Some typ)::_ when named ->
+        let at = match typ with Named id -> id.at | Array (length,_) -> length.at in
+        error at "mixed named and unnamed parameters"
+    | (Some id,None)::rest -> resolve None ((None,Named id)::acc) rest
+    | (None,Some typ)::rest -> resolve None ((None,typ)::acc) rest
     | (None,None)::_ -> unexpected p "parameter type"
   in
   resolve None [] (List.rev items)
@@ -182,6 +238,14 @@ let group p spec =
       )
     in
     loop 0 []
+
+let aliases p =
+  need p "type";
+  group p (fun _ _ ->
+    let name = ident p in
+    if not (eat p "=") then
+      error (here p) "defined types are not supported; expected '=' in a type alias";
+    name, parse_type p)
 
 let declarations p =
   let const = eat p "const" in
@@ -237,22 +301,48 @@ let condition = function
   | {it=Expr e; _} -> e
   | s -> error s.at "expected a condition, found a statement"
 
-let header p =
+let header p = with_literals false p (fun p ->
   let value () = if is p "{" then None else Some (expression p) in
   if is p "{" then None, None
   else if eat p ";" then None, value ()
   else
     let s = simple_stmt p in
-    if eat p ";" then Some s, value () else None, Some (condition s)
+    if eat p ";" then Some s, value () else None, Some (condition s))
+
+(* Resume after the next separator at the original block depth. A closing
+   brace or case marker belongs to the enclosing production. Every path
+   either consumes input or leaves a token that terminates the caller. *)
+let recover p ~in_switch parse_one =
+  let depth = p.depth and literals = p.named_literals and braces = p.braces in
+  let rec sync () =
+    match p.token.it with
+    | Eof -> ()
+    | Symbol ";" when p.braces <= braces -> bump p
+    | Symbol "}" when braces > 0 && p.braces <= braces -> ()
+    | Symbol ("case" | "default") when in_switch && p.braces = braces -> ()
+    | _ -> bump p; sync ()
+  in
+  match parse_one () with
+  | result -> Some result
+  | exception Error (at,msg) ->
+      if List.length p.errors >= 9 then raise (Abort (at,msg));
+      p.errors <- (at,msg)::p.errors;
+      p.depth <- depth;
+      p.named_literals <- literals;
+      sync ();
+      None
 
 let rec statement_list ~in_switch p =
   let rec loop acc =
     if is p "}" || (in_switch && (is p "case" || is p "default")) then List.rev acc
     else if p.token.it = Eof then unexpected p "'}'"
     else (
-      let s = nested p statement in
-      if not (is p "}") then need p ";";
-      loop (s::acc)
+      let next = recover p ~in_switch (fun () ->
+        let s = nested p statement in
+        if not (is p "}") then need p ";";
+        s)
+      in
+      loop (match next with Some s -> s::acc | None -> acc)
     )
   in
   loop []
@@ -267,6 +357,7 @@ and statement p =
   match p.token.it with
   | Symbol ";" -> stmt Empty
   | Symbol ("var" | "const") -> stmt (Decl (declarations p))
+  | Symbol "type" -> stmt (TypeAlias (aliases p))
   | Symbol "{" -> stmt (Block (block p))
   | Symbol "return" ->
       bump p;
@@ -276,9 +367,12 @@ and statement p =
   | Symbol "continue" -> bump p; stmt Continue
   | Symbol "fallthrough" -> bump p; stmt Fallthrough
   | Symbol "if" -> bump p; stmt (if_stmt p)
-  | Symbol "for" -> bump p; stmt (for_stmt p)
+  | Symbol "for" ->
+      bump p;
+      let loop = with_literals false p for_header in
+      stmt (loop (block p))
   | Symbol "switch" -> bump p; stmt (switch_stmt p)
-  | Symbol (("goto" | "defer" | "go" | "select" | "type") as k) ->
+  | Symbol (("goto" | "defer" | "go" | "select") as k) ->
       error at "'%s' is not supported" k
   | _ -> simple_stmt p
 and if_stmt p =
@@ -311,7 +405,7 @@ and switch_stmt p =
     )
   in
   Switch (init,tag,clauses false [])
-and for_stmt p =
+and for_header p =
   let clause init =
     let cond = if is p ";" then None else Some (expression p) in
     need p ";";
@@ -319,17 +413,17 @@ and for_stmt p =
     (match post with
      | Some {at;it=Assign (_,":=",_)} -> error at "declaration in for post statement"
      | _ -> ());
-    For (init,cond,post,block p)
+    fun body -> For (init,cond,post,body)
   in
-  if is p "{" then For (None,None,None,block p)
+  if is p "{" then (fun body -> For (None,None,None,body))
   else if eat p ";" then clause None
   else
     match simple ~allow_range:true p with
-    | RangeClause (lhs,op,e) -> Range (lhs,op,e,block p)
+    | RangeClause (lhs,op,e) -> (fun body -> Range (lhs,op,e,body))
     | Ordinary init when eat p ";" -> clause (Some init)
     | Ordinary s ->
         let cond = condition s in
-        For (None,Some cond,None,block p)
+        fun body -> For (None,Some cond,None,body)
 
 let function_decl p =
   need p "func";
@@ -357,9 +451,7 @@ let import_decl p =
     | {it=StringLit it;at} -> bump p; alias, {it;at}
     | _ -> unexpected p "import path")
 
-let parse file source =
-  let lexer = Lexer.create file source in
-  let p = {lexer;token=Lexer.next lexer;depth=0} in
+let parse_file p =
   need p "package";
   let package = ident p in
   if package.it = "_" then error package.at "invalid package name '_'";
@@ -373,19 +465,50 @@ let parse file source =
     )
   in
   let imports = imports [] in
-  let rec top globals funcs =
-    match p.token.it with
-    | Eof -> {package;imports;globals=List.rev globals;funcs=List.rev funcs}
-    | Symbol ("const" | "var") ->
-        let bindings = declarations p in
-        need p ";";
-        top (List.rev_append bindings globals) funcs
-    | Symbol "func" ->
-        let f = function_decl p in
-        need p ";";
-        top globals (f::funcs)
-    | Symbol "type" -> error (here p) "type declarations are not supported"
-    | Symbol "import" -> error (here p) "imports must precede declarations"
-    | _ -> unexpected p "top-level declaration"
+  let rec top types globals funcs =
+    let declaration () =
+      let result = match p.token.it with
+        | Symbol ("const" | "var") ->
+            let bindings = declarations p in
+            types, List.rev_append bindings globals, funcs
+        | Symbol "func" ->
+            let f = function_decl p in
+            types, globals, f::funcs
+        | Symbol "type" ->
+            let group = aliases p in
+            List.rev_append group types, globals, funcs
+        | Symbol "import" -> error (here p) "imports must precede declarations"
+        | _ -> unexpected p "top-level declaration"
+      in
+      need p ";";
+      result
+    in
+    if p.token.it = Eof then
+      {package;imports;aliases=List.rev types;globals=List.rev globals;funcs=List.rev funcs}
+    else match recover p ~in_switch:false declaration with
+      | Some (ts,gs,fs) -> top ts gs fs
+      | None -> top types globals funcs
   in
-  top [] []
+  top [] [] []
+
+(* Partial trees are never exposed. The CLI can report all diagnostics while
+   single-error callers retain the exception-based interface. *)
+let parse_all file source =
+  let start () =
+    let lexer = Lexer.create file source in
+    {lexer; token=Lexer.next lexer; depth=0; named_literals=true; braces=0; errors=[]}
+  in
+  match start () with
+  | exception Error (at,msg) -> Result.Error [at,msg]
+  | p ->
+      match parse_file p with
+      | tree when p.errors = [] -> Result.Ok tree
+      | _ -> Result.Error (List.rev p.errors)
+      | exception (Error (at,msg) | Abort (at,msg)) ->
+          Result.Error (List.rev ((at,msg)::p.errors))
+
+let parse file source =
+  match parse_all file source with
+  | Ok tree -> tree
+  | Result.Error ((at,msg)::_) -> raise (Error (at,msg))
+  | Result.Error [] -> invalid_arg "parse failure without a diagnostic"

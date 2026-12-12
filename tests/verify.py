@@ -19,10 +19,13 @@ OFFICIAL = (
     "fixedbugs/bug003.go", "fixedbugs/bug004.go", "fixedbugs/bug008.go",
     "fixedbugs/bug009.go", "fixedbugs/bug013.go", "fixedbugs/bug017.go",
     "fixedbugs/bug021.go", "fixedbugs/bug024.go", "fixedbugs/bug031.go",
-    "fixedbugs/bug053.go", "fixedbugs/bug065.go", "fixedbugs/bug128.go",
+    "fixedbugs/bug052.go", "fixedbugs/bug053.go", "fixedbugs/bug061.go",
+    "fixedbugs/bug065.go", "fixedbugs/bug128.go",
     "fixedbugs/bug356.go", "fixedbugs/bug440_32.go", "fixedbugs/bug440_64.go",
-    "fixedbugs/issue10320.go", "fixedbugs/issue21808.go", "fixedbugs/issue64715.go",
-    "fixedbugs/issue66066b.go", "typeparam/issue50417.go", "typeparam/issue50417b.go",
+    "fixedbugs/issue10320.go", "fixedbugs/issue20811.go", "fixedbugs/issue21808.go",
+    "fixedbugs/issue64565.go", "fixedbugs/issue64715.go", "fixedbugs/issue66066b.go",
+    "fixedbugs/issue66575.go", "ken/shift.go",
+    "typeparam/issue50417.go", "typeparam/issue50417b.go",
 )
 DIAG = re.compile(rb"[^\s:]+\.go:[1-9]\d*:[1-9]\d*:")
 
@@ -49,6 +52,9 @@ def examples(suite):
         testdir = Path(os.getenv("GOCAML_GO_TESTDIR", Path(os.fsdecode(env.out.strip())) / "test"))
         for name in OFFICIAL:
             path = testdir / name
+            if not path.is_file():
+                raise SystemExit(f"missing {path}, use the Go 1.22.12 test directory "
+                                 "(see GOCAML_GO_TESTDIR in tests/README.md)")
             src = path.read_bytes()
             if src.splitlines()[0].rstrip() != b"// run":
                 raise ValueError(f"unexpected directive in {path}")
@@ -201,7 +207,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "gocaml")
     parser.add_argument("--reference-only", action="store_true")
-    parser.add_argument("--suite", action="append", choices=("core", "official", "challenge", "semantic"))
+    parser.add_argument("--suite", action="append",
+                        choices=("core", "official", "challenge", "semantic", "range", "named"))
     parser.add_argument("--filter", default="", help="substring in case path")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1729)

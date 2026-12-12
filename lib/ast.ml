@@ -1,8 +1,8 @@
 type loc = Diagnostic.loc
 type 'a node = { at : loc; it : 'a }
 type ident = string node
-type typ = ident
-type expr = expr_kind node
+type typ = Named of ident | Array of expr * typ
+and expr = expr_kind node
 and expr_kind =
   | Int of Z.t
   | Rune of int
@@ -14,7 +14,11 @@ and expr_kind =
   | Selector of expr * ident
   | Index of expr * expr
   | Slice of expr * expr option * expr option
+  | ArrayLit of expr option * typ * (expr option * expr) list
+  | NamedLit of ident * (expr option * expr) list
   | Paren of expr
+
+type alias = ident * typ
 
 type binding = {
   names : ident list;
@@ -25,6 +29,7 @@ type binding = {
 type stmt = stmt_kind node
 and stmt_kind =
   | Decl of binding list
+  | TypeAlias of alias list
   | Assign of expr list * string * expr list (* includes := and op= *)
   | Inc of expr * string (* ++ or -- *)
   | Expr of expr
@@ -44,6 +49,7 @@ type func = { name : ident; params : param list; results : param list; body : st
 type file = {
   package : ident;
   imports : (ident option * string node) list;
+  aliases : alias list;
   globals : binding list;
   funcs : func list;
 }

@@ -4,14 +4,21 @@ open Ir
 
 let require reason ok = if not ok then failwith ("invalid IR: " ^ reason)
 let var_type (v:var) = v.ty
+let ordered t = integer t || t=String
+let array = function
+  | Array (size,ty) when size>=0 && size<=4096 && (integer ty || ty=Bool) -> size,ty
+  | _ -> failwith "invalid IR: array type"
 let check (p:program) =
+  let validate = function Array _ as t -> ignore (array t) | _ -> () in
   let funcs = Hashtbl.create 64 and ids = Hashtbl.create 128 in
   let register global v =
     require "storage class" (v.global = global);
+    validate v.ty;
     require "duplicate variable" (not (Hashtbl.mem ids v.id));
     Hashtbl.add ids v.id v in
   List.iter (register true) p.globals;
   List.iter (fun f ->
+    List.iter validate f.results;
     require "duplicate function" (not (Hashtbl.mem funcs f.name));
     Hashtbl.add funcs f.name (List.map var_type f.params,f.results)) p.funcs;
   let verify_function f =
@@ -29,24 +36,39 @@ let check (p:program) =
        | Const (Boolean _) -> require "boolean literal" (e.ty=Bool)
        | Const (Bytes _) -> require "string literal" (e.ty=String)
        | Load v -> var v; require "load" (v.ty=e.ty)
+       | Literal items ->
+           let n,t = array e.ty in
+           let seen = Hashtbl.create 8 in
+           List.iter (fun (index,value) ->
+             require "element" (index>=0 && index<n && expr value=t && not (Hashtbl.mem seen index));
+             Hashtbl.add seen index ()) items
        | Unary (op,x) ->
            same x;
-           require "unary" (if op="!" then e.ty=Bool else integer e.ty && List.mem op ["+";"-";"^"])
+           require "unary" (match op with
+             | "!" -> e.ty=Bool
+             | "min" | "max" -> ordered e.ty
+             | _ -> integer e.ty && List.mem op ["+";"-";"^"])
        | Binary (op,x,y) ->
            let a = expr x and b = expr y in
            require "binary" (match op with
              | "<<" | ">>" -> integer a && integer b && e.ty=a
              | "&&" | "||" -> a=Bool && b=Bool && e.ty=Bool
              | "==" | "!=" -> a=b && e.ty=Bool
-             | "<" | ">" | "<=" | ">=" -> a=b && a<>Bool && e.ty=Bool
-             | "+" | "min" | "max" -> a=b && a=e.ty && a<>Bool
+             | "<" | ">" | "<=" | ">=" -> a=b && ordered a && e.ty=Bool
+             | "+" | "min" | "max" -> a=b && a=e.ty && ordered a
              | "-" | "*" | "/" | "%" | "|" | "&" | "^" | "&^" -> integer a && a=b && a=e.ty
              | _ -> false)
        | Convert x ->
            let a = expr x in
            require "conversion" (a=e.ty || integer a && (integer e.ty || e.ty=String))
-       | Len x -> string x; require "length" (e.ty=Int)
-       | Index (x,i) -> string x; int i; require "index" (e.ty=Uint8)
+       | Len x ->
+           let t = expr x in
+           if t<>String then ignore (array t);
+           require "length" (e.ty=Int)
+       | Index (x,i) ->
+           let t = expr x in
+           int i;
+           require "index" (e.ty=(if t=String then Uint8 else snd (array t)))
        | Slice (x,a,b) -> string x; Option.iter int a; Option.iter int b;
            require "substring" (e.ty=String)
        | Decode (x,i) | DecodeWidth (x,i) ->
@@ -64,7 +86,24 @@ let check (p:program) =
       | Values xs -> List.map expr xs
       | Multi (name,args,ts) -> call name args ts; ts in
     let test x = require "condition" (expr x=Bool) in
+    let check_element v i =
+      var v;
+      require "index type" (integer (expr i));
+      snd (array v.ty) in
     let rec block loop breakable = List.iter (function
+      | Assign (targets,values) ->
+          let ts = rhs values in
+          require "assignment arity" (List.length targets = List.length ts);
+          List.iter2 (fun dst ty -> match dst with
+            | None -> ()
+            | Some (Slot v) -> var v; require "assign" (ty=v.ty)
+            | Some (Element (v,i)) -> require "element store" (check_element v i=ty)) targets ts
+      | Update (v,i,op,y) ->
+          let t = check_element v i in
+          let b = expr y in
+          require "array update" (integer t &&
+            (if op="<<" || op=">>" then integer b
+             else t=b && List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^"]))
       | Set (vs,values) ->
           let ts = rhs values in
           require "assignment arity" (List.length vs = List.length ts);

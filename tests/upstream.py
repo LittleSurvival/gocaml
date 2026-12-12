@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 import urllib.request
@@ -46,7 +47,10 @@ def exercise(name, archive, compiler, work):
                               "CGO_ENABLED", "GOPROXY", "GOMAXPROCS", "GOOS", "GOARCH", "GOAMD64")}
     home = work / "home"
     home.mkdir()
-    env.update(PATH="/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", HOME=str(home), USER="compiler",
+    go = shutil.which("go")
+    if not go:
+        raise FileNotFoundError("go is missing from PATH")
+    env.update(PATH=f"{Path(go).absolute().parent}:/usr/local/bin:/usr/bin:/bin", HOME=str(home), USER="compiler",
                GOCACHE=str(Path.home() / ".cache" / "go-build"))
 
     if name == "goawk":

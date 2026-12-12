@@ -12,11 +12,14 @@ let types = [
   "int64",Int64; "uint64",Uint64; "bool",Bool; "string",String;
   "rune",Int32; "byte",Uint8
 ]
-let name ty = fst (List.find (fun (_,t) -> t = ty) types)
+let rec name = function
+  | Array (n,t) -> Printf.sprintf "[%d]%s" n (name t)
+  | ty -> fst (List.find (fun (_,t) -> t = ty) types)
 let plain ty v = { ty; op = Const v }
 let zero = function
   | String -> plain String (Bytes "")
   | Bool -> plain Bool (Boolean false)
+  | Array _ as ty -> {ty; op=Literal []}
   | t -> plain t (Number Z.zero)
 let runtime (e:expr) = { kind=e.ty; untyped=false; form=Runtime e }
 let raw kind v = { kind; untyped=true; form=Known v }
@@ -80,10 +83,10 @@ let unary at op x =
 
 let shift at op a b =
   if not (integer a.kind && integer b.kind) then error at "shift requires integer operands";
-  let count = assign at (if b.untyped then Uint else b.kind) b in
-  (match count.op with
-   | Const (Number n) when Z.sign n < 0 -> error at "negative shift count"
+  (match b.form with
+   | Known (Number n) when Z.sign n < 0 -> error at "negative shift count"
    | _ -> ());
+  let count = assign at (if b.untyped && is_constant b then Uint else b.kind) b in
   match a.form, count.op with
   | Known (Number x), Const (Number n) ->
       if Z.gt n (Z.of_int 1074) then error at "constant shift count too large";
@@ -128,6 +131,7 @@ let binary at op a b =
       then error at "mismatched types %s and %s" (name a.kind) (name b.kind)
       else if untyped then Int32 else if a.untyped then b.kind else a.kind in
     let valid = match kind with
+      | Array _ -> op="==" || op="!="
       | Bool -> List.mem op ["&&";"||";"==";"!="]
       | String -> comparison op || List.mem op ["+";"min";"max"]
       | _ -> comparison op || List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^";"min";"max"] in
@@ -149,23 +153,43 @@ let binary at op a b =
           let arg = if cmp then kind else ty in
           {ty; op=Binary(op,assign at arg a,assign at arg b)}))
 
+(* len/cap of an array are constants when the operand contains no
+   non-constant calls. In that case even a panicking index is not evaluated. *)
+let rec contains_call x =
+  match x.op with
+  | Const _ | Load _ -> false
+  | Binary (("min"|"max"),_,_) | Unary (("min"|"max"),_) -> true
+  | Literal elements -> List.exists (fun (_,e) -> contains_call e) elements
+  | Unary (_,a) | Convert a -> contains_call a
+  | Index (a,b) | Decode (a,b) | DecodeWidth (a,b) | Binary (_,a,b) ->
+      contains_call a || contains_call b
+  | Slice (s,lo,hi) -> contains_call s || Option.fold ~none:false ~some:contains_call lo ||
+      Option.fold ~none:false ~some:contains_call hi
+  | Len _ | Call _ | Before _ -> true
+
 let length at s =
-  if s.kind <> String then error at "len unsupported for %s" (name s.kind);
-  match s.form with
-  | Known (Bytes x) -> constant at Int false (Number (Z.of_int (String.length x)))
-  | _ -> runtime {ty=Int; op=Len (default at s)}
+  let size n = constant at Int false (Number (Z.of_int n)) in
+  match s.kind,s.form with
+  | String, Known (Bytes x) -> size (String.length x)
+  | Array (n,_),Runtime e when not (contains_call e) -> size n
+  | (Array _|String),_ -> runtime {ty=Int; op=Len (default at s)}
+  | _ -> error at "len unsupported for %s" (name s.kind)
 
 let index at s i =
-  if s.kind <> String || not (integer i.kind) then error at "invalid index operation";
+  let ty = match s.kind with
+    | String -> Uint8 | Array (_,t) -> t
+    | _ -> error at "invalid index operation" in
+  if not (integer i.kind) then error at "index must be an integer";
   let idx = if i.untyped && is_constant i then assign at Int i else default at i in
   (match idx.op with
    | Const (Number n) ->
        if Z.sign n < 0 || not (in_range Int n) then error at "invalid constant index";
-       (match s.form with
-        | Known (Bytes b) when Z.geq n (Z.of_int (String.length b)) -> error at "index out of bounds"
+       (match s.kind,s.form with
+        | Array (count,_),_ when Z.geq n (Z.of_int count) -> error at "array index out of bounds"
+        | _,Known (Bytes b) when Z.geq n (Z.of_int (String.length b)) -> error at "index out of bounds"
         | _ -> ())
    | _ -> ());
-  runtime {ty=Uint8; op=Index(default at s,idx)}
+  runtime {ty; op=Index(default at s,idx)}
 
 let slice at s lo hi =
   if s.kind <> String then error at "only string slicing is supported";

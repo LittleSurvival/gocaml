@@ -44,6 +44,13 @@ let rec expression c e =
   | Rune n -> T.raw I.Int32 (I.Number (Z.of_int n))
   | String s -> T.raw I.String (I.Bytes s)
   | Name name -> lookup c at name
+  | ArrayLit (size,elem,items) ->
+      let n = Option.map (dimension c) size in
+      literal c at n (declared_type c elem) items
+  | NamedLit (id,items) ->
+      (match named_type c id with
+       | I.Array(n,t) -> literal c at (Some n) t items
+       | _ -> error at "invalid composite literal type")
   | Paren e -> expression c e
   | Unary (op,x) -> T.unary at op (expression c x)
   | Binary (op,a,b) ->
@@ -54,6 +61,34 @@ let rec expression c e =
       (Option.map (expression c) lo) (Option.map (expression c) hi)
   | Selector _ -> error at "selector only supported for fmt calls"
   | Call (f,args) -> single at (call c f args)
+
+and dimension c e =
+  match (expression c e).form with
+  | T.Known (I.Number n) when Z.sign n >= 0 ->
+      if Z.gt n (Z.of_int 4096) then error e.at "array exceeds limit of 4096 elements";
+      Z.to_int n
+  | _ -> error e.at "array length or key must be a nonnegative integer constant"
+
+and declared_type c = function
+  | Named id -> named_type c id
+  | Array (size,elem) ->
+      let ty = declared_type c elem in
+      if not (I.integer ty || ty=I.Bool) then error size.at "unsupported array element type";
+      I.Array(dimension c size,ty)
+
+and literal c at size elem items =
+  if not (I.integer elem || elem=I.Bool) then error at "unsupported array element type";
+  let next = ref 0 and maximum = ref 0 and used = Hashtbl.create 8 in
+  let item (key,value) =
+    let pos = match key with None -> !next | Some e -> dimension c e in
+    if pos >= Option.value size ~default:4096 then error value.at "array literal index out of bounds";
+    if Hashtbl.mem used pos then error value.at "duplicate array index %d" pos;
+    Hashtbl.add used pos ();
+    next := pos+1;
+    maximum := max !maximum !next;
+    pos,T.assign value.at elem (expression c value) in
+  let elements = List.map item items in
+  T.runtime {I.ty=I.Array(Option.value size ~default:!maximum,elem); op=I.Literal elements}
 
 and single at = function
   | Conversion t -> t
@@ -76,15 +111,24 @@ and call c fn args =
     match args with [x] -> expression c x | _ -> error at "expected one argument" in
   let print p =
     let g = group c args in
+    if (p=I.Print || p=I.Println) &&
+       List.exists (function I.Array _ -> true | _ -> false) (kinds g)
+    then error at "builtin print cannot print arrays";
     Print(p,unpack c at (kinds g) g) in
   match (strip fn).it with
   | Name name ->
       (match resolve c at name with
        | Some (Function f) -> Apply(f,unpack c at f.inputs (group c args))
+       | Some (Alias ty) -> Conversion (T.convert at ty (one ()))
        | Some _ -> error at "%s is not callable" name
        | None ->
            match name with
            | "len" -> Conversion (T.length at (one ()))
+           | "cap" ->
+               let x = one () in
+               (match x.kind with
+                | I.Array _ -> Conversion (T.length at x)
+                | _ -> error at "cap requires an array")
            | "min" | "max" ->
                let xs = match group c args with
                  | Singles ts -> ts
@@ -92,13 +136,19 @@ and call c fn args =
                (match xs with
                 | [] -> error at "%s requires an argument" name
                 | x::rest ->
-                    if x.kind = I.Bool then error at "unordered argument to %s" name;
+                    if not (I.integer x.kind || x.kind=I.String) then
+                      error at "unordered argument to %s" name;
                     let result = List.fold_left (T.binary at name) x rest in
                     (* An earlier extremum can eliminate a constant whose
                        representability must still be checked. *)
                     if not result.untyped then
                       List.iter (fun t -> ignore (T.assign at result.kind t)) xs;
-                    Conversion result)
+                    let result = match result.form with
+                      | T.Deferred _ -> T.runtime (T.default at result)
+                      | _ -> result in
+                    if rest=[] && not (T.is_constant result) then
+                      Conversion (T.runtime {I.ty=result.kind; op=I.Unary(name,T.default at result)})
+                    else Conversion result)
            | "print" -> print I.Print
            | "println" -> print I.Println
            | _ ->
@@ -115,6 +165,11 @@ and call c fn args =
             | _ -> error member.at "unsupported fmt function %s" member.it)
        | _ -> error id.at "%s is not an imported package" id.it)
   | _ -> error at "unsupported call target"
+
+let alias c scope (id,t) =
+  let binding = lazy (Alias (declared_type c t)) in
+  define scope id binding;
+  binding
 
 let invoke c e =
   match (strip e).it with

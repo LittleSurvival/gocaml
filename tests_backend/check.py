@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -19,11 +20,41 @@ def observe(path):
     return result.returncode, result.stdout, result.stderr
 
 
+def runtime_abi(text, kind):
+    signatures = {}
+    for line in text.splitlines():
+        if not line.startswith(kind + ' ') or '@gc_' not in line:
+            continue
+        prefix, rest = line.split('@', 1)
+        name, params = rest.split('(', 1)
+        args = params.split(')', 1)[0].split(',')
+        signatures[name] = prefix.split()[-1], tuple(a.split()[0] for a in args if a)
+    if not signatures:
+        raise ValueError(f'no runtime signatures in {kind} lines')
+    return signatures
+
+
+def check_layout(ir, abi):
+    text = ir.read_text(encoding='utf-8')
+    declarations = runtime_abi(text, 'declare')
+    if declarations != abi:
+        raise SystemExit(f'runtime ABI mismatch: {declarations.items() ^ abi.items()}')
+    label = None
+    for line in text.splitlines():
+        if match := re.match(r'^([\w.]+):', line):
+            label = match.group(1)
+        if ' = alloca ' in line and label != 'entry':
+            raise SystemExit(f'non-entry alloca in block {label}: {line}')
+
+
 def check(tmp, compiler, sanitize):
     runtime = tmp / 'runtime.o'
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if sanitize else []
     run('gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *flags,
         '-c', 'runtime/runtime.c', '-o', runtime)
+    header = tmp / 'runtime.ll'
+    run('clang', '-std=c11', '-S', '-emit-llvm', 'runtime/runtime.c', '-o', header)
+    abi = runtime_abi(header.read_text(encoding='utf-8'), 'define')
     for test in sorted((ROOT / 'tests_backend').glob('*.go')):
         native = tmp / 'native'
         reference = tmp / 'reference'
@@ -33,6 +64,7 @@ def check(tmp, compiler, sanitize):
         expected = observe(reference)
         run(compiler, '--emit-llvm', '-o', ir, test)
         run('opt', '-passes=verify', '-disable-output', ir)
+        check_layout(ir, abi)
         for level in ['-O0', '-O2']:
             run('clang', level, '-c', ir, '-o', obj)
             run('gcc', *flags, obj, runtime, '-o', native)

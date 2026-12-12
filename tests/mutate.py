@@ -9,7 +9,7 @@ import random
 import re
 from tempfile import TemporaryDirectory
 
-from runner import run
+from runner import build, run
 from verify import DIAG, HERE, examples
 
 
@@ -72,6 +72,9 @@ def test(compiler, data, work, coverage):
         verified = run(["opt", "-passes=verify", "-disable-output", ir], work, compiling=True)
         if verified.rc:
             raise RuntimeError(f"invalid IR {verified.summary()}")
+        reference = build(None, [path], work / "oracle", None)
+        if reference.rc:
+            raise RuntimeError(f"gocaml emitted IR but Go rejected input {reference.summary()}")
     # Index zero is set by the runtime on startup, even without instrumentation.
     marked = ctypes.string_at(addr + 1, MAP_SIZE - 1).translate(MARK)
     return int.from_bytes(marked, "little"), result.rc == 0

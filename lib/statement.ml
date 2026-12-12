@@ -23,30 +23,50 @@ let declare c (b:Ast.binding) =
         define ~check_use:true scope id (lazy (Variable v)); Some v) b.names types in
       [I.Set(vars,values)]
 
+let destination ?(read=false) c e =
+  match (strip e).it with
+  | Index (base,index) ->
+      let v = Option.get (target ~read:true c base) in
+      (match v.ty with
+       | I.Array (_,ty) ->
+           let indexed = T.index e.at (T.runtime (load v)) (expression c index) in
+           (match indexed.form with
+            | T.Runtime {op=I.Index(_,i);_} -> Some (I.Element(v,i),ty)
+            | _ -> assert false)
+       | _ -> error e.at "cannot assign to indexed value")
+  | _ -> Option.map (fun v -> I.Slot v,v.I.ty) (target ~read c e)
+
 let assign c at left short values =
   let ts = kinds values in
   arity at (List.length left) (List.length ts);
   let added = ref false in
   let names = Hashtbl.create 8 in
   let lhs e ty =
-    if not short then target c e else
+    if not short then destination c e else
     let id = identifier e in
     if id.it = "_" then None else (
       if Hashtbl.mem names id.it then error id.at "%s repeated in :=" id.it;
       Hashtbl.add names id.it ();
-      if Hashtbl.mem (current c) id.it then target c e else
+      if Hashtbl.mem (current c) id.it then destination c e else
       let v = local c ty in
       added := true;
-      define ~check_use:true (current c) id (lazy (Variable v)); Some v) in
+      define ~check_use:true (current c) id (lazy (Variable v)); Some (I.Slot v,ty)) in
   let vars = List.map2 lhs left ts in
   if short && not !added then error at "no new variables on left of :=";
-  let types = List.map2 (fun v ty -> match v with Some (v:I.var) -> v.ty | None -> ty) vars ts in
-  I.Set(vars,coerce at types values)
+  let types = List.map2 (fun v ty -> match v with Some (_,t) -> t | None -> ty) vars ts in
+  I.Assign(List.map (Option.map fst) vars,coerce at types values)
 
 let update c e op rhs =
-  let v = Option.get (target ~read:true c e) in
-  let value = Term.binary e.at op (Term.runtime (load v)) rhs in
-  I.Set([Some v],I.Values [Term.assign e.at v.ty value])
+  match Option.get (destination ~read:true c e) with
+  | I.Slot v,ty ->
+      let value = T.binary e.at op (Term.runtime (load v)) rhs in
+      I.Set([Some v],I.Values [T.assign e.at ty value])
+  | I.Element(v,index),ty ->
+      let lhs = {I.ty; op=I.Index(load v,index)} in
+      let value = T.binary e.at op (T.runtime lhs) rhs in
+      match (T.assign e.at ty value).op with
+      | I.Binary(_,_,y) -> I.Update(v,index,op,y)
+      | _ -> assert false
 
 let set var value = I.Set([Some var],I.Values [value])
 let condition c e = Term.assign e.at I.Bool (expression c e)
@@ -83,6 +103,8 @@ and statement c s =
   | Empty -> []
   | Block body -> block c body
   | Decl bs -> List.concat_map (declare c) bs
+  | TypeAlias aliases ->
+      List.iter (fun a -> ignore (Lazy.force (alias c (current c) a))) aliases; []
   | Expr e -> [invoke c e]
   | Inc (e,op) -> [update c e (if op="++" then "+" else "-") (Term.num Z.one)]
   | Assign (left,("="|":=" as op),right) -> [assign c at left (op=":=") (group c right)]
@@ -120,29 +142,41 @@ and statement c s =
 and range c at left op e body =
   let limit = expression c e in
   let string = limit.kind = I.String in
-  if not (string || I.integer limit.kind) then error at "cannot range over %s" (T.name limit.kind);
+  let array = match limit.kind with I.Array (_,t) -> Some t | _ -> None in
+  let indexed = string || array<>None in
+  if not (indexed || I.integer limit.kind) then error at "cannot range over %s" (T.name limit.kind);
   let ty = match left,op with
-    | [dst],"=" when limit.untyped && not string ->
-        (match target c dst with None -> limit.kind | Some v -> v.ty)
+    | [dst],"=" when limit.untyped && not indexed ->
+        (match destination c dst with None -> limit.kind | Some (_,t) -> t)
     | _ -> limit.kind in
   let bound = local c ty in
-  let init = set bound (T.assign at ty limit) in
-  let counter = local c (if string then I.Int else ty) in
+  let source = T.assign at ty limit in
+  let counter = local c (if indexed then I.Int else ty) in
   let i = load counter and x = load bound in
-  let last = if string then {I.ty=I.Int; op=I.Len x} else x in
+  let omit = match left with
+    | [] | [_] | [_;{it=Name "_";_}] -> array<>None && not (T.contains_call source)
+    | _ -> false in
+  let init = if omit then [] else [set bound source] in
+  let last = match ty with
+    | I.Array(n,_) -> T.plain I.Int (I.Number (Z.of_int n))
+    | I.String -> {I.ty=I.Int; op=I.Len x}
+    | _ -> x in
   let test = {I.ty=I.Bool; op=I.Binary("<",i,last)} in
   let step = if string then {I.ty=I.Int; op=I.DecodeWidth(x,i)}
-             else T.plain ty (I.Number Z.one) in
+             else T.plain counter.ty (I.Number Z.one) in
   let next = set counter {I.ty=counter.ty; op=I.Binary("+",i,step)} in
   let values = match left with
     | [] -> []
     | [_] -> [i]
+    | [_;_] when array<>None ->
+        let ty = Option.get array in
+        [i; if omit then T.zero ty else {I.ty; op=I.Index(x,i)}]
     | [_;_] when string -> [i; {I.ty=I.Int32; op=I.Decode(x,i)}]
     | _ -> error at "too many range variables" in
   let prefix = if left=[] then [] else
     [assign c at left (op=":=") (Singles (List.map T.runtime values))] in
   let body = block {c with in_loop=true} body in
-  [init; set counter (T.zero counter.ty); I.Loop(Some test,prefix @ body,[next])]
+  init @ [set counter (T.zero counter.ty); I.Loop(Some test,prefix @ body,[next])]
 
 and switch c at init tag arms =
   let setup = optional c init in

@@ -86,7 +86,15 @@ let compile () =
   Arg.parse options (fun f -> files := f :: !files) "Usage: gocaml [options] FILE.go ...";
   if !files=[] then failwith "no input files";
   if !mode=Check && !dest<>None then failwith "--check cannot produce an output file";
-  let inputs = List.rev_map (fun file -> Parser.parse file (read file)) !files in
+  let errors = ref false in
+  let inputs = List.filter_map (fun file ->
+    match Parser.parse_all file (read file) with
+    | Ok tree -> Some tree
+    | Error diagnostics ->
+        errors := true;
+        List.iter (fun (at,msg) -> prerr_endline (Diagnostic.format at msg)) diagnostics;
+        None) (List.rev !files) in
+  if !errors then exit 1;
   let program = Sema.compile ~executable:(!mode<>Check) inputs in
   Verify.check program;
   if !mode<>Check then emit program

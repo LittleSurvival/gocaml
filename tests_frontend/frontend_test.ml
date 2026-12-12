@@ -27,10 +27,28 @@ let () =
   expect_error "package p\nfunc 二倍(值₂ int) {}";
   let f = parse "package p\nfunc 二倍(值२, β int, b bool,) (x, y int) {return}\nfunc q(int, int) (int, bool) {}" in
   (match f.funcs with
-   | [{params = [Some a,t; Some b,u; Some _,v]; results = [Some _,_; Some _,_]; _};
+   | [{params = [Some a,Named t; Some b,Named u; Some _,Named v]; results = [Some _,_; Some _,_]; _};
       {params = [None,_; None,_]; results = [None,_; None,_]; _}] ->
        assert (a.it="值२" && b.it="β" && t.it="int" && t=u && v.it="bool")
    | _ -> failwith "function signatures");
+  let f = parse "package p\nvar a,b [2+3]int\nfunc f(a,b [2]int) [0]string {return [0]string{}}\nfunc g([4]int){}" in
+  (match f.globals, f.funcs with
+   | [{annotation=Some (Array ({it=Binary ("+",_,_);_},Named {it="int";_}));_}],
+     [{params=[Some _,Array _; Some _,Array _]; results=[None,Array _];_};
+      {params=[None,Array _];_}] -> ()
+   | _ -> failwith "declared arrays");
+  (match statements "x := [...]int{9, 2: 5, 1: 4,}; y := [1]int{1}[0]" with
+   | [{it=Assign (_,_,[{it=ArrayLit (None,Named {it="int";_}, [None,_;Some _,_;Some _,_]);_}]);_};
+      {it=Assign (_,_,[{it=Index ({it=ArrayLit (Some _,_,_);_},_);_}]);_}] -> ()
+   | _ -> failwith "array literals and keys");
+  let f = parse "package p\ntype (A = [2]int; X = int)\ntype Y = X\nvar a = A{0: 1, 2}" in
+  (match f.aliases, f.globals with
+   | [_,Array _;_,Named _;_,Named _],
+     [{values=[{it=NamedLit ({it="A";_},[Some _,_;None,_]);_}];_}] -> ()
+   | _ -> failwith "package aliases");
+  (match statements "type X = A; x := X{3,5}; if x == (X{3,5}) { f(X{}) }" with
+   | [{it=TypeAlias [_];_};_;{it=If _;_}] -> ()
+   | _ -> failwith "local aliases");
   (match statements "甲 := 1 + 2 * 3 << 1 - 4 /*hello\nworld*/ 乙 := !x || y && z" with
    | [{it=Assign (_,":=",[{it=Binary ("-",{it=Binary ("+",_,{it=Binary ("<<",{it=Binary ("*",_,_);_},_);_});_},_);_}]);_};
       {it=Assign (_,":=",[{it=Binary ("||",{it=Unary ("!",_);_},{it=Binary ("&&",_,_);_});_}]);at;_}] ->
@@ -65,6 +83,8 @@ let () =
       "for range 10 {}; for i := range n {}; for i,k = range s {}";
       "for {}; for ;; {}; for ; b; {}; for ok && ready() {}";
       "switch {}; switch true {}; switch ; {}; switch f(); {}";
+      "if test(A{}) { x:=A{} }; for range (A{}) {}; if a[A{}[0]] == y {}";
+      "for ; b; x = z { t := A{1} }; switch x {case A{1}: break}";
       "switch {case a,b: switch x {default:}; case c:; default:}";
       "x &^= 5; x >>= 2; x <<= 3; x++; x--; x = ^y";
       "var (a,b int; c = 1); const (x = 1; y); {}; ;";
@@ -94,6 +114,12 @@ let () =
       "package p\nfunc f() { switch {case x: f() case y:} }";
       "package p\nfunc f() { switch {x++} }";
       "package p\nfunc f() { switch x = 1 {} }";
+      "package p\nvar a [...]int"; "package p\nvar a []int";
+      "package p\nvar a = [1]int{1\n}"; "package p\nvar a = [1]int{0:}";
+      "package p\nvar a = [2]int{,,}"; "package p\nvar a = [2]{}";
+      "package p\nvar a = [2]int{1 2}"; "package p\nvar a = [2]int";
+      "package p\ntype X ="; "package p\ntype (A=B B=int)";
+      "package p\nfunc f(){if x == A{} {}}"; "package p\nfunc f(){for range A{} {}}";
       "package p\nvar x = s[]"; "package p\nvar x = s[a,b]";
       "package p\nvar x = s[::b]"; "package p\nvar x = s[a:b:c]";
       "package p\n/*"; "package p //\x00"; "package p\n// \xef\xbb\xbf" ];
@@ -102,6 +128,18 @@ let () =
       "''"; "'aa'"; {|'\400'|}; {|'\uDEAD'|}; {|'\U00110000'|}; {|'\0'|}; {|'\"'|};
       {|"\'"|}; {|"\q"|}; {|"\x"|}; "\"\n\""; "`unterminated"; "'"; "\"\" \"\"";
       "\xff"; "e\xcc\x81"; "🍏" ];
+  let lines src =
+    match Parser.parse_all "test.go" src with
+    | Ok _ -> failwith ("unexpected success: " ^ src)
+    | Error errors -> List.map (fun (at,_) -> at.Diagnostic.line) errors
+  in
+  assert (lines "package p\nfunc f(){\nx := ;\ny := ;\n}\nvar z = ;" = [3;4;6]);
+  assert (lines "package p\nfunc f(){\nswitch x {case 0: y:=; case 1: x=;}\nvar z = ;\n}" = [3;3;4]);
+  assert (lines "package p\nfunc f(){\nx := ;\nvar y = \"unterminated" = [3;4]);
+  assert (lines "package p\nvar x = //\xff" = [2]);
+  assert (lines "package p\nvar x = 1\n}\nvar y = 0b2" = [3;4]);
+  let repeated = String.concat "" (List.init 5000 (fun _ -> "x := ;\n")) in
+  assert (List.length (lines ("package p\nfunc f(){\n" ^ repeated ^ "}")) = 10);
   let expression text = "package p\nvar x = " ^ text in
   let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
   ignore (parse (expression (String.make 10_000 '0')));

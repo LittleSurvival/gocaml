@@ -34,7 +34,8 @@ entry:
 }
 |}
 
-let llvm_type = function
+let rec llvm_type = function
+  | Array (n, elem) -> sprintf "[%d x %s]" n (llvm_type elem)
   | Bool -> "i1"
   | String -> "%str"
   | ty -> sprintf "i%d" (width ty)
@@ -54,6 +55,7 @@ let slot v = (if v.global then "@g" else "%v") ^ string_of_int v.id
 
 type builder = {
   data : Buffer.t;
+  entry : Buffer.t;
   code : Buffer.t;
   mutable serial : int;
   mutable current : string;
@@ -213,6 +215,69 @@ let binary b op ty lhs rhs_ty rhs =
 
 let typed (ty, value) = llvm_type ty ^ " " ^ value
 
+(* Array values are LLVM aggregates. Dynamic element access needs an
+   address. Put scratch storage in the entry block even if evaluated inside
+   a loop, so iterations cannot grow the stack. *)
+let spill b ty value =
+  let reg = fresh b "%scratch" in
+  bprintf b.entry "  %s = alloca %s\n" reg (llvm_type ty);
+  instr b "store %s %s, ptr %s" (llvm_type ty) value reg;
+  reg
+
+let array_type = function
+  | Array (n, elem) -> n, elem
+  | _ -> invalid_arg "expected an array"
+
+let element_address b ty base index =
+  temp b "getelementptr %s, ptr %s, i64 0, i64 %s" (llvm_type ty) base index
+
+let element b ty base index =
+  let _, elem = array_type ty in
+  let addr = element_address b ty base index in
+  temp b "load %s, ptr %s" (llvm_type elem) addr
+
+let checked_address b ty base (index, is_signed) =
+  let n, _ = array_type ty in
+  let outside = temp b "icmp uge i64 %s, %d" index n in
+  panic_if b outside "@gc_bounds(i64 %s, i64 %d, i32 %d)" index n is_signed;
+  element_address b ty base index
+
+let array_loop b n visit =
+  if n > 0 then (
+    let enter = b.current and body = fresh b "items" in
+    let step = fresh b "next" and done_ = fresh b "end_items" in
+    let count = fresh b "%pos" in
+    jump b body;
+    start b body;
+    let i = temp b "phi i64 [ 0, %%%s ], [ %s, %%%s ]" enter count step in
+    visit i;
+    jump b step;
+    start b step;
+    instr b "%s = add i64 %s, 1" count i;
+    let more = temp b "icmp ult i64 %s, %d" count n in
+    branch b more body done_;
+    start b done_)
+
+let compare_arrays b op ty lhs rhs =
+  let n, elem = array_type ty in
+  if n = 0 then string_of_bool (op = "==") else
+  let a = spill b ty lhs and c = spill b ty rhs in
+  let different = fresh b "different" and equal = fresh b "equal" in
+  let join = fresh b "compared" in
+  array_loop b n (fun i ->
+    let x = element b ty a i and y = element b ty c i in
+    let same = temp b "icmp eq %s %s, %s" (llvm_type elem) x y in
+    let next = fresh b "same" in
+    branch b same next different;
+    start b next);
+  jump b equal;
+  start b different;
+  jump b join;
+  start b equal;
+  jump b join;
+  start b join;
+  temp b "phi i1 [ %b, %%%s ], [ %b, %%%s ]" (op = "==") equal (op = "!=") different
+
 let assign b destinations vs =
   List.iter2 (fun target ((_, value) as v) ->
     match target with
@@ -225,6 +290,28 @@ let rec expression b expr =
   | Const (Number z) -> Z.to_string z
   | Const (Boolean v) -> string_of_bool v
   | Const (Bytes s) -> literal b s
+  | Literal [] -> "zeroinitializer"
+  | Literal elements ->
+      (* A chain of insertvalue operations forces LLVM to repeatedly
+         materialize a growing aggregate at -O0. Verified constant fields
+         can be placed directly, since they have no observable evaluation.
+         For dynamic fields preserve lexical order, including calls/panics. *)
+      let is_constant (_, item) = match item.op with Const _ -> true | _ -> false in
+      if List.for_all is_constant elements then (
+        let n, elem = array_type expr.ty in
+        let items = Array.make n (llvm_type elem ^ " zeroinitializer") in
+        List.iter (fun (index, value) ->
+          items.(index) <- typed (elem, expression b value)
+        ) elements;
+        "[" ^ String.concat ", " (Array.to_list items) ^ "]")
+      else (
+        let base = spill b expr.ty "zeroinitializer" in
+        List.iter (fun (index, value) ->
+          let item = expression b value in
+          let addr = element_address b expr.ty base (string_of_int index) in
+          instr b "store %s %s, ptr %s" (llvm_type value.ty) item addr
+        ) elements;
+        temp b "load %s, ptr %s" (llvm_type expr.ty) base)
   | Load v ->
       let value = load b v in
       if v.ty = String then instr b "call void @gc_retain(ptr %s)" (data b value);
@@ -233,7 +320,7 @@ let rec expression b expr =
       let operand = expression b x in
       let t = llvm_type x.ty in
       (match op with
-       | "+" -> operand
+       | "+" | "min" | "max" -> operand
        | "-" -> temp b "sub %s 0, %s" t operand
        | "!" | "^" -> temp b "xor %s %s, -1" t operand
        | _ -> invalid_arg ("invalid unary operation " ^ op))
@@ -250,13 +337,25 @@ let rec expression b expr =
   | Binary (op, x, y) ->
       let lhs = expression b x in
       let rhs = expression b y in
-      binary b op x.ty lhs y.ty rhs
+      (match x.ty with
+       | Array _ -> compare_arrays b op x.ty lhs rhs
+       | _ -> binary b op x.ty lhs y.ty rhs)
   | Convert x ->
       let value = expression b x in
       if x.ty = expr.ty then value
       else if expr.ty = String then
         temp b "call %%str @from_rune(i64 %s)" (cast_int b x.ty Uint64 value)
       else cast_int b x.ty expr.ty value
+  | Len ({ty=Array (n,_);_} as x) ->
+      ignore (expression b x);
+      string_of_int n
+  | Index (({ty=Array (_,elem);_} as x), n) ->
+      let base = match x.op with
+        | Load v -> slot v
+        | _ -> spill b x.ty (expression b x)
+      in
+      let addr = checked_address b x.ty base (evaluate_index b n) in
+      temp b "load %s, ptr %s" (llvm_type elem) addr
   | Len x ->
       let value = expression b x in
       let len = length b value in
@@ -302,6 +401,8 @@ let rec expression b expr =
       let results = values b (Multi (name, args, tys)) in
       assign b (List.map Option.some temps) results;
       expression b body
+and evaluate_index b e =
+  cast_int b e.ty Uint64 (expression b e), Bool.to_int (signed e.ty)
 and arguments b exprs =
   String.concat ", " (List.map (fun e -> typed (e.ty, expression b e)) exprs)
 and values b = function
@@ -324,23 +425,38 @@ let output b printer args =
   let stream = match printer with Print | Println -> 1 | FmtPrint | FmtPrintln -> 0 in
   let newline = printer = Println || printer = FmtPrintln in
   let char c = instr b "call void @gc_print_char(i32 %d, i32 %d)" stream (Char.code c) in
+  let rec print_value ty value =
+    match ty with
+    | Array (n, elem) ->
+        let base = spill b ty value in
+        char '[';
+        array_loop b n (fun i ->
+          let between = fresh b "space" and item = fresh b "item" in
+          branch b (temp b "icmp ne i64 %s, 0" i) between item;
+          start b between;
+          char ' ';
+          jump b item;
+          start b item;
+          print_value elem (element b ty base i));
+        char ']'
+    | String ->
+        let ptr = data b value and len = length b value in
+        instr b "call void @gc_print_string(i32 %d, ptr %s, i64 %s)" stream ptr len;
+        instr b "call void @gc_release(ptr %s)" ptr
+    | Bool ->
+        let arg = temp b "zext i1 %s to i32" value in
+        instr b "call void @gc_print_bool(i32 %d, i32 %s)" stream arg
+    | _ ->
+        let printer = if signed ty then "int" else "uint" in
+        instr b "call void @gc_print_%s(i32 %d, i64 %s)"
+          printer stream (cast_int b ty Int64 value)
+  in
   let rec write prev = function
     | [] -> ()
     | (ty, value) :: rest ->
         if prev <> None && (newline || (printer = FmtPrint && prev <> Some String && ty <> String))
         then char ' ';
-        (match ty with
-         | String ->
-             let ptr = data b value and len = length b value in
-             instr b "call void @gc_print_string(i32 %d, ptr %s, i64 %s)" stream ptr len;
-             instr b "call void @gc_release(ptr %s)" ptr
-         | Bool ->
-             let arg = temp b "zext i1 %s to i32" value in
-             instr b "call void @gc_print_bool(i32 %d, i32 %s)" stream arg
-         | _ ->
-             let printer = if signed ty then "int" else "uint" in
-             instr b "call void @gc_print_%s(i32 %d, i64 %s)"
-               printer stream (cast_int b ty Int64 value));
+        print_value ty value;
         write (Some ty) rest
   in
   write None vs;
@@ -363,6 +479,29 @@ type targets = { break_to : string option; continue_to : string option }
 
 let rec statements b slots targets stmts =
   let statement = function
+    | Assign (targets, rhs) ->
+        (* Phase one evaluates indices and RHS expressions from left to right.
+           In phase two, each store checks its bounds at its own turn. *)
+        let prepare = function
+          | None -> release b
+          | Some (Slot v) -> fun (_, value) -> drop_slot b v; store b v value
+          | Some (Element (v, index)) ->
+              let i = evaluate_index b index in
+              fun value ->
+                let address = checked_address b v.ty (slot v) i in
+                instr b "store %s, ptr %s" (typed value) address
+        in
+        let writers = List.map prepare targets in
+        let vs = values b rhs in
+        List.iter2 (fun write v -> write v) writers vs
+    | Update (v, index, op, rhs) ->
+        let i = evaluate_index b index in
+        let y = expression b rhs in
+        let addr = checked_address b v.ty (slot v) i in
+        let _, elem = array_type v.ty in
+        let x = temp b "load %s, ptr %s" (llvm_type elem) addr in
+        let updated = binary b op elem x rhs.ty y in
+        instr b "store %s %s, ptr %s" (llvm_type elem) updated addr
     | Set (destinations, rhs) ->
         let vs = values b rhs in
         assign b destinations vs
@@ -436,8 +575,10 @@ let rec statements b slots targets stmts =
 let emit_function b fn =
   let parameter i (v : var) = sprintf "%s %%a%d" (llvm_type v.ty) i in
   let params = String.concat ", " (List.mapi parameter fn.params) in
-  bprintf b.code "\ndefine internal %s %s(%s) {\n" (result_type fn.results) (symbol fn.name) params;
-  start b "entry";
+  Buffer.clear b.entry;
+  Buffer.clear b.code;
+  b.current <- "entry";
+  b.closed <- false;
   let slots = fn.params @ fn.locals in
   List.iter (fun v -> instr b "%s = alloca %s" (slot v) (llvm_type v.ty)) slots;
   List.iteri (fun i v -> store b v (sprintf "%%a%d" i)) fn.params;
@@ -448,16 +589,21 @@ let emit_function b fn =
   if not b.closed then (
     if fn.results = [] then return b slots []
     else finish b "unreachable");
-  Buffer.add_string b.code "}\n"
+  bprintf b.data "\ndefine internal %s %s(%s) {\nentry:\n"
+    (result_type fn.results) (symbol fn.name) params;
+  Buffer.add_buffer b.data b.entry;
+  Buffer.add_buffer b.data b.code;
+  Buffer.add_string b.data "}\n"
 
 let emit program =
-  let b = { data = Buffer.create 1024; code = Buffer.create 4096;
+  let b = { data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
             serial = 0; current = ""; closed = true } in
   Buffer.add_string b.data prelude;
   List.iter (fun v ->
     bprintf b.data "%s = internal global %s zeroinitializer\n" (slot v) (llvm_type v.ty)
   ) program.globals;
   List.iter (emit_function b) program.funcs;
+  Buffer.clear b.code;
   Buffer.add_string b.code "\ndefine i32 @main() {\n";
   start b "entry";
   instr b "call void %s()" (symbol "main");

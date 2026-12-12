@@ -3,7 +3,7 @@ open Diagnostic
 module I = Ir
 
 type signature = { symbol : string; inputs : I.typ list; outputs : I.typ list }
-type binding = Variable of I.var | Constant of Term.t | Function of signature | Import
+type binding = Variable of I.var | Constant of Term.t | Function of signature | Alias of I.typ | Import
 type entry = {
   binding : binding Lazy.t;
   ident : ident;
@@ -56,11 +56,14 @@ let resolve ?(read=true) c at name =
        | _ -> ());
       Some value
 
-let declared_type c id =
-  if Option.is_some (find c id.it) then error id.at "%s is not a type" id.it;
-  match List.assoc_opt id.it Term.types with
-  | Some t -> t
-  | None -> error id.at "unknown or unsupported type %s" id.it
+let named_type c id =
+  match resolve c id.at id.it with
+  | Some (Alias ty) -> ty
+  | Some _ -> error id.at "%s is not a type" id.it
+  | None ->
+      match List.assoc_opt id.it Term.types with
+      | Some t -> t
+      | None -> error id.at "unknown or unsupported type %s" id.it
 
 let fresh c ty global =
   incr c.serial;
