@@ -235,7 +235,7 @@ def main():
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--suite", action="append",
                         choices=("core", "official", "challenge", "semantic", "range", "named", "compile",
-                                 "slices", "structs"))
+                                 "slices", "structs", "methods"))
     parser.add_argument("--filter", default="", help="substring in case path")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1729)

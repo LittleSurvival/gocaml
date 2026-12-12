@@ -31,6 +31,7 @@ fixedbugs/bug425.go
 fixedbugs/bug438.go
 fixedbugs/bug481.go
 fixedbugs/bug482.go
+fixedbugs/bug496.go
 fixedbugs/bug503.go
 fixedbugs/gcc101994.go
 fixedbugs/gcc61204.go
@@ -38,6 +39,7 @@ fixedbugs/gcc61246.go
 fixedbugs/gcc61255.go
 fixedbugs/gcc80226.go
 fixedbugs/issue10654.go
+fixedbugs/issue10977.go
 fixedbugs/issue11370.go
 fixedbugs/issue12686.go
 fixedbugs/issue13263.go

@@ -51,6 +51,29 @@ let field id ty =
       find 0 fields
   | _ -> error id.at "cannot select field %s from %s" id.it (T.name ty)
 
+let find_method c at ty name =
+  match ty with
+  | I.Defined (id,_,_) ->
+      (match Hashtbl.find_opt c.methods (id,name) with
+       | Some sg ->
+           (try Some (Lazy.force sg) with Lazy.Undefined ->
+              error at "initialization cycle involving method %s" name)
+       | None -> None)
+  | _ -> None
+
+(* fmt and panic can dispatch to methods through interfaces. Reject that
+   implicit call until its evaluation and recovery rules are implemented. *)
+let rec check_format c at ty =
+  let custom name = match find_method c at ty name with
+    | Some {inputs=[_];outputs=[I.String];_} -> true
+    | _ -> false in
+  if custom "Error" || custom "String" then
+    error at "implicit Error or String method calls are not supported";
+  match I.underlying ty with
+  | I.Struct fields -> List.iter (fun (_,t) -> check_format c at t) fields
+  | I.Array (_,t) | I.SliceTy t -> check_format c at t
+  | _ -> ()
+
 let rec expression c e =
   let at = e.at in
   match e.it with
@@ -217,6 +240,7 @@ and call c fn args =
     match args with [x] -> expression c x | _ -> error at "expected one argument" in
   let print p =
     let g = group c args in
+    if p=I.FmtPrint || p=I.FmtPrintln then List.iter (check_format c at) (kinds g);
     if (p=I.Print || p=I.Println) &&
        List.exists (fun t -> match I.underlying t with
          | I.Array _ | I.SliceTy _ | I.Struct _ -> true | _ -> false) (kinds g)
@@ -269,6 +293,7 @@ and call c fn args =
            | "println" -> print I.Println
            | "panic" ->
                let x = T.default at (one ()) in
+               check_format c at x.ty;
                (match I.underlying x.ty with
                 | I.Array _ | I.SliceTy _ | I.Struct _ -> error at "panic with aggregate argument is unsupported"
                 | _ -> ());
@@ -281,14 +306,29 @@ and call c fn args =
                | None -> error at "undefined or unsupported function %s" name
                | Some ty -> Conversion (T.convert at ty (one ())))
   | Selector (base,member) ->
-      let id = identifier base in
-      (match resolve c id.at id.it with
-       | Some Import ->
+      let method_call ty recv =
+        match find_method c member.at ty member.it with
+        | None -> error member.at "type %s has no method %s" (T.name ty) member.it
+        | Some sg ->
+            c.deps := Calls sg.symbol :: !(c.deps);
+            let values = group c args in
+            let actuals = match recv with
+              | None -> unpack c at sg.inputs values
+              | Some x -> x :: unpack c at (List.tl sg.inputs) values in
+            Apply (sg,actuals) in
+      let binding = match (strip base).it with
+        | Name name -> resolve c base.at name
+        | _ -> None in
+      (match binding with
+       | Some Import when (match base.it with Name _ -> true | _ -> false) ->
            (match member.it with
             | "Print" -> print I.FmtPrint
             | "Println" -> print I.FmtPrintln
             | _ -> error member.at "unsupported fmt function %s" member.it)
-       | _ -> error id.at "%s is not an imported package" id.it)
+       | Some (Alias ty) -> method_call ty None
+       | _ ->
+           let x = T.default base.at (expression c base) in
+           method_call x.ty (Some x))
   | _ -> error at "unsupported call target"
 
 let alias c scope (id,is_alias,t) =

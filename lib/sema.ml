@@ -63,6 +63,27 @@ let register main c package constants variables (b:Ast.binding) =
         List.iter2 (fun id e -> add {b with names=[id]; values=[e]}) b.names b.values
       else add b
 
+let inputs fn = Option.to_list fn.receiver @ fn.params
+
+(* A receiver's identity is the declared type, shared by all its aliases.
+   Register signatures across all files before evaluating initializers. *)
+let register_method (c,fn,sg) =
+  match fn.receiver with
+  | None -> ()
+  | Some (_,recv) ->
+      let name = fn.name in
+      match Expression.declared_type c recv with
+      | I.Defined (id,_,base) ->
+          if name.it<>"_" then (
+            (match base with
+             | I.Struct fields when List.mem_assoc name.it fields ->
+                 error name.at "field and method have the same name %s" name.it
+             | _ -> ());
+            let key = id,name.it in
+            if Hashtbl.mem c.methods key then error name.at "duplicate method %s" name.it;
+            Hashtbl.add c.methods key sg)
+      | _ -> error name.at "receiver must be a defined type in this package"
+
 let compile_function c fn sg =
   let c = nested {c with deps=ref []; locals=ref []; results=sg.outputs;
                           labels=Hashtbl.create 8; breaks=Hashtbl.create 8} in
@@ -70,7 +91,7 @@ let compile_function c fn sg =
     let v = fresh c ty false in
     Option.iter (fun id -> define (current c) id (lazy (Variable v))) param;
     v in
-  let params = List.map2 bind fn.params sg.inputs in
+  let params = List.map2 bind (inputs fn) sg.inputs in
   let named = List.filter_map Fun.id (List.map2 (fun ((name,_) as p) ty ->
     Option.map (fun id -> id,bind p ty) name) fn.results sg.outputs) in
   c.locals := List.map snd named;
@@ -86,6 +107,7 @@ let compile ~executable files =
   let top = (List.hd files).package in
   if executable && top.it <> "main" then error top.at "executable requires package main";
   let package = new_scope () in
+  let methods = Hashtbl.create 16 in
   let serial = ref 0 and init_locals = ref [] in
   let constants = ref [] and variables = ref [] and functions = ref [] in
   let scopes = List.map (fun file ->
@@ -96,7 +118,7 @@ let compile ~executable files =
       let id = Option.value alias ~default:path in
       if id.it="init" then error id.at "cannot import package as init";
       define ~check_use:true imports id (lazy Import)) file.imports;
-    let c = {serial; scopes=[imports;package]; locals=init_locals; deps=ref [];
+    let c = {serial; methods; scopes=[imports;package]; locals=init_locals; deps=ref [];
              iota=None; results=[]; named=[]; controls=[];
              labels=Hashtbl.create 0; breaks=Hashtbl.create 0;
              panics=Hashtbl.create 8} in
@@ -107,22 +129,26 @@ let compile ~executable files =
     List.iter (register (top.it="main") c package constants variables) file.globals;
     List.iter (fun fn ->
       let name = fn.name in
-      if (name.it="init" || (name.it="main" && top.it="main")) &&
+      if fn.receiver=None && (name.it="init" || (name.it="main" && top.it="main")) &&
          (fn.params<>[] || fn.results<>[]) then
         error name.at "func %s must have no arguments or results" name.it;
-      let symbol = match name.it with
-        | "main" -> "$main"
-        | "init" | "_" -> incr serial; "$" ^ name.it ^ string_of_int !serial
-        | n -> n in
+      let symbol = match fn.receiver,name.it with
+        | Some _,_ -> incr serial; "$method" ^ string_of_int !serial
+        | None,"main" -> "$main"
+        | None,("init" | "_") -> incr serial; "$" ^ name.it ^ string_of_int !serial
+        | None,n -> n in
       let sg = lazy (
         let types = List.map (fun (_,t) -> Expression.declared_type c t) in
-        {symbol; inputs=types fn.params; outputs=types fn.results}) in
-      if name.it <> "init" then define package name (lazy (Function (Lazy.force sg)));
+        {symbol; inputs=types (inputs fn); outputs=types fn.results}) in
+      if fn.receiver=None && name.it <> "init" then
+        define package name (lazy (Function (Lazy.force sg)));
       functions := (c,fn,sg) :: !functions) file.funcs;
     imports) files in
   List.iter (Hashtbl.iter (fun name e ->
     if Hashtbl.mem package name then error e.ident.at "%s conflicts with package declaration" name)) scopes;
   if top.it="main" && not (Hashtbl.mem package "main") then error top.at "missing func main";
+  let functions = List.rev !functions in
+  List.iter register_method functions;
   List.iter (fun v -> ignore (Lazy.force v)) (List.rev !constants);
   let initializers = List.map Lazy.force (List.rev !variables) in
   let deps = Hashtbl.create 16 in
@@ -131,8 +157,8 @@ let compile ~executable files =
     let sg = Lazy.force lazy_sg in
     let f,dependencies = compile_function c fn sg in
     Hashtbl.add deps sg.symbol dependencies;
-    if fn.name.it="init" then inits := I.Invoke(sg.symbol,[],[]) :: !inits;
-    f) (List.rev !functions) in
+    if fn.receiver=None && fn.name.it="init" then inits := I.Invoke(sg.symbol,[],[]) :: !inits;
+    f) functions in
   List.iter check_used scopes;
   let setup = order initializers deps in
   let globals = List.concat_map (fun a -> a.vars) initializers in

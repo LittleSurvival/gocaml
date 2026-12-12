@@ -31,6 +31,26 @@ let () =
       {params = [None,_; None,_]; results = [None,_; None,_]; _}] ->
        assert (a.it="值२" && b.it="β" && t.it="int" && t=u && v.it="bool")
    | _ -> failwith "function signatures");
+  let f = parse "package p\ntype T int\nfunc (v (T)) Add(x int) T { return v + T(x) }\n\
+                 func ((T),) Zero() {}\nfunc (T) Value() int { return 1 }\n\
+                 func (_ T) N(int, bool) {}\nfunc plain(t T) { t.Add(1) }" in
+  (match f.funcs with
+   | [{name={it="Add";_};receiver=Some (Some {it="v";_},Named {it="T";_});
+       params=[Some {it="x";_},_];results=[None,Named {it="T";_}];_};
+      {receiver=Some (None,Named {it="T";_});params=[];_};
+      {receiver=Some (None,Named {it="T";_});params=[];_};
+      {receiver=Some (Some {it="_";_},Named {it="T";_});params=[None,_;None,_];_};
+      {receiver=None;params=[Some _,_];body=[{it=Expr {it=Call ({it=Selector _;_},[_]);_};_}];_}] -> ()
+   | _ -> failwith "value receivers are independent of ordinary parameters");
+  let method_decl receiver = "package p\nfunc (" ^ receiver ^ ") M() {}" in
+  List.iter (fun receiver -> expect_error (method_decl receiver))
+    [ ""; "x,y T"; "x T,y U"; "T,U"; "x ...T"; "...T"; "x T\n"; "x T,," ];
+  List.iter (fun receiver ->
+    match parse (method_decl receiver) with
+    | exception Diagnostic.Error (at, "pointer types are not supported") ->
+        assert (at.line=2 && at.column=7 + String.index receiver '*')
+    | _ -> failwith "expected an explicit diagnostic at the receiver pointer")
+    [ "x *T"; "*T"; "(*T)"; "x ((*T))" ];
   let f = parse "package p\nvar a,b [2+3]int\nfunc f(a,b [2]int) [0]string {return [0]string{}}\nfunc g([4]int){}" in
   (match f.globals, f.funcs with
    | [{annotation=Some (Array ({it=Binary ("+",_,_);_},Named {it="int";_}));_}],
@@ -224,6 +244,7 @@ let () =
     | Error errors -> List.map (fun (at,_) -> at.Diagnostic.line) errors
   in
   assert (lines "package p\nfunc f(){\nx := ;\ny := ;\n}\nvar z = ;" = [3;4;6]);
+  assert (lines "package p\nfunc () A() {}\nfunc (a *T) B() {}\nfunc (x T) C(){ x:=; }" = [2;3;4]);
   assert (lines "package p\nfunc f(){\nL: x := ;\nbreak 2;\nM: goto L;\n}" = [3;4;5]);
   assert (lines "package p\nfunc f(){\nswitch {case 1: L: case 2: x:=;}\ny:=;\n}" = [3;3;4]);
   assert (lines "package p\nfunc f(){\nswitch x {case 0: y:=; case 1: x=;}\nvar z = ;\n}" = [3;3;4]);

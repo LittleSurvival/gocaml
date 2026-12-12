@@ -55,7 +55,13 @@ and stmt_kind =
   | Empty
 
 type param = ident option * typ
-type func = { name : ident; params : param list; results : param list; body : stmt list }
+type func = {
+  name : ident;
+  receiver : param option;
+  params : param list;
+  results : param list;
+  body : stmt list;
+}
 type file = {
   package : ident;
   imports : (ident option * string node) list;

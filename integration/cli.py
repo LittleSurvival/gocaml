@@ -55,9 +55,22 @@ def check(work):
             verify_program(out)
     compile_go('-o', source, ok=False)
     assert source.read_bytes() == data
+    init = work / 'init.go'
+    init.write_text('package main\nfunc init(){ println("once") }', encoding='utf8')
+    compile_go(init, '-o', out)
+    assert command(out).stderr == b'once\nresult 42\n'
+    for duplicate in (init, './init.go'):
+        problem = compile_go(init, duplicate, '-o', out, ok=False)
+        assert b'duplicate input' in problem.stderr
+        assert command(out).stderr == b'once\nresult 42\n'
     source.write_text('package lib\nfunc Twice(x int) int {return 2*x}', encoding='utf8')
     compile_go('--check')
     compile_go(ok=False)
+    for method, call in [('String', 'fmt.Println(T(3))'), ('Error', 'panic(T(3))')]:
+        source.write_text('package main\nimport "fmt"\ntype T int\n'
+                          f'func (T) {method}() string {{return "custom"}}\n'
+                          f'func main(){{fmt.Println(T(3).{method}()); {call}}}', encoding='utf8')
+        assert b'implicit Error or String' in compile_go('--check', ok=False).stderr
     source.write_text('package main\nfunc main(){\n a := ;\n b := ;\n}', encoding='utf8')
     previous = out.read_bytes()
     result = compile_go('-o', out, ok=False)

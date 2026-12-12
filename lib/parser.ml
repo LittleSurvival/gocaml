@@ -234,12 +234,13 @@ and parse_type p =
     let extent,typ = sequence_head p in
     sequence_type at extent typ
   ) else if is p "struct" then struct_type p
+  else if is p "*" then error (here p) "pointer types are not supported"
   else Named (ident p)
 
 let expressions p = nonempty_list p expression
 
 let starts_type p =
-  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct") -> true | _ -> false
+  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct" | "*") -> true | _ -> false
 
 (* After the first bare identifier, a comma may separate parameter names
    or unnamed types. An explicitly named parameter resolves this for the
@@ -247,11 +248,13 @@ let starts_type p =
 let parameters p =
   let param p =
     if is p "..." then error (here p) "variadic parameters are not supported";
-    if is p "(" || is p "[" || is p "struct" then None, Some (parse_type p)
-    else
-      let first = ident p in
-      if starts_type p then Some first, Some (parse_type p)
-      else Some first, None
+    match p.token.it with
+    | Ident _ ->
+        let first = ident p in
+        if is p "..." then error (here p) "variadic parameters are not supported";
+        if starts_type p then Some first, Some (parse_type p)
+        else Some first, None
+    | _ -> None, Some (parse_type p)
   in
   let items = parenthesized_list p param in
   let named = List.exists (function Some _, Some _ -> true | _ -> false) items in
@@ -489,7 +492,14 @@ and for_header p =
 
 let function_decl p =
   need p "func";
-  if is p "(" then error (here p) "methods are not supported";
+  let receiver =
+    if not (is p "(") then None
+    else
+      let at = here p in
+      match parameters p with
+      | [param] -> Some param
+      | _ -> error at "method requires exactly one receiver"
+  in
   let name = ident p in
   if is p "[" then error (here p) "type parameters are not supported";
   let params = parameters p in
@@ -499,7 +509,7 @@ let function_decl p =
     else []
   in
   let body = block p in
-  {name;params;results;body}
+  {name;receiver;params;results;body}
 
 let import_decl p =
   need p "import";

@@ -31,6 +31,7 @@ python3 tests/survey.py --negative --json /tmp/gocaml-negative.json
 - `official/build/` 的 6 項（bug110、bug155、issue5002、issue5841、issue60582、issue64826）上游僅要求 `// build`。本專案對這些可獨立執行的程式額外比較輸出及退出狀態，未將它們計入上游 `// run`。
 - `slices` 對照整數、位元組與布林切片的別名、長度與容量、複製與覆寫。append 需要配置新儲存空間時只檢查結果、長度及與原切片的獨立性，不比較擴充後容量或位址。
 - `structs` 檢查欄位順序、具名及匿名型別、整體複製、函式傳值、字串欄位生命週期、空白欄位運算式副作用與非法指派。
+- `methods` 比對值接收者、方法運算式、初始化順序、別名與跨檔案呼叫。執行 `python3 tests_frontend/type_matrix.py` 可另檢查接收者與名稱衝突等組合。
 - `--slice-fuzz N` 生成 N 個含 20 步操作的程式。由 Python 另以串列、偏移、長度與容量模擬共享儲存，逐步核對所有切片的內容與 copy 的回傳值。需要重配時會立即以三索引切片把容量限制到新長度，避免後續操作依賴實作選擇。模型與 Go 的輸出必須先相符，才進入兩種最佳化的差分測試。
 - `compile` 依 `official-compile.txt` 固定檔案執行上游 `// compile` 的 `go tool compile -e -p=p` 並提供 fmt 匯入設定。gocaml 僅執行 `--check`，不列入原生執行數。`named` 另驗證型別定義及別名與對應錯誤。
 - `survey.py` 僅探索 Go 1.22 測試目錄中首行為單純 `// run` 或 `// compile` 且無建置條件的檔案，執行 `--check`，統計第一筆拒絕原因。正常拒絕保留在統計中，逾時、崩潰、未定位失敗會使工具報錯。接受件數不能代表規格覆蓋率。
@@ -65,7 +66,7 @@ python3 tests/mutate.py --compiler "$d/default/bin/main.exe" --deep --trials 512
 
 採用 [OCaml 4.14 的 AFL instrumentation](https://ocaml.org/manual/4.14/afl-fuzz.html) 與 [64 KiB 共用記憶體](https://github.com/ocaml/ocaml/blob/4.14/runtime/afl.c)。保留探索到新 bitmap 位置的樣本，進行詞元替換、插入、刪除與位元翻轉。接受時要求 LLVM verifier 及 Go build 通過，拒絕時要求定位診斷。變異程式不執行。bitmap 可能碰撞，位置數不等於分支覆蓋率。
 
-`--deep` 擴充具名型別、range、切片與結構的種子。每五輪選一次已成功產生 IR 的樣本，嘗試以同類詞元取代數值、型別、運算子或內建函式，增加語意與後端路徑的探索機會。
+`--deep` 擴充具名型別、range、切片、結構與方法的種子。每五輪選一次已成功產生 IR 的樣本，嘗試以同類詞元取代數值、型別、運算子或內建函式，增加語意與後端路徑的探索機會。
 
 ## 固定版本實驗
 

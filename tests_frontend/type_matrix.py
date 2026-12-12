@@ -157,14 +157,36 @@ def structs():
     yield "type X struct{p X}"
 
 
+METHOD_PACKAGE = ("package p; type T int; type A = T; type B T; type R struct { X T }; "
+                  "type C = int; var x T; var y A; var z B; var r R; var n int; "
+                  "func pair()(int,int){return 1,2}; func xt()(T,int,int){return 0,1,2}; %s")
+
+
+def methods():
+    local = ("T", "A", "B", "R")
+    types = (*local, "(T)", "C", "int", "string", "[1]int", "struct{X T}")
+    names = ("X", "M", "_", "_foo", "init", "main", "int", "T", "t")
+    bodies = ("(){}", "(v int) {}", "(x int) (v T) { return }")
+    for ty, method, first, body in product(types, names, ("", "v ", "_ "), bodies):
+        yield f"func ({first}{ty}) {method}{body}"
+    receivers = ("x", "y", "z", "r", "x+y", "(x)", "(T)", "(A)", *local,
+                 "R{}", "R{}.X", "[1]T{}[0]", "T(1)", "A(1)")
+    arguments = ("", "1", "1,2", "x,2", "r,2", "r,1,2", "x,1,2", "1,2,3", "pair()", "xt()")
+    for ty, recv, name, args in product(local, receivers, ("M", "m", "X"), arguments):
+        yield (f"func (v {ty}) M(i,j int) int {{return i + j}}; "
+               f"func f(){{ _=({recv}).{name}({args}) }}")
+    for ty, other, name in product(local, local, ("M", "_", "X")):
+        yield f"func ({ty}) {name}(){{}}; func ({other}) {name}(){{}}"
+
+
 def run(command, source):
     result = subprocess.run(command, cwd=ROOT, input=source, check=True,
                             stdout=subprocess.PIPE, timeout=120, encoding="utf-8")
     return result.stdout.splitlines()
 
 
-def compare(cases):
-    source = "".join(PACKAGE % case + "\n" for case in cases)
+def compare(cases, package=PACKAGE):
+    source = "".join(package % case + "\n" for case in cases)
     ref = run(["go", "run", "tests_frontend/types_ref.go"], source)
     actual = run(["dune", "exec", "tests_frontend/type_check.exe"], source)
     accepted = rejected = unsupported = conflicts = failures = 0
@@ -182,7 +204,7 @@ def compare(cases):
                 print("GO/TYPES CONFLICT (typed noninteger shift count)", case, ocaml)
         else:
             if failures < 20:
-                print("FAIL", PACKAGE % case, "\n  go/types", go, "\n  gocaml", ocaml)
+                print("FAIL", package % case, "\n  go/types", go, "\n  gocaml", ocaml)
             failures += 1
     print(f"type checks={len(cases)} accepted={accepted} rejected={rejected} "
           f"unsupported={unsupported} reference_conflicts={conflicts} failures={failures}")
@@ -193,3 +215,4 @@ def compare(cases):
 if __name__ == "__main__":
     subprocess.run(["go", "version"], check=True)
     compare([*scalars(), *arrays(), *named(), *slices(), *structs()])
+    compare(list(methods()), METHOD_PACKAGE)

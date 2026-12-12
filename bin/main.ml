@@ -91,7 +91,12 @@ let compile () =
   if !files=[] then failwith "no input files";
   if !mode=Check && !dest<>None then failwith "--check cannot produce an output file";
   let errors = ref false in
+  let seen = Hashtbl.create 16 in
   let inputs = List.filter_map (fun file ->
+    let path = Unix.realpath file in
+    if Hashtbl.mem seen path then
+      Diagnostic.error {file;line=1;column=1} "duplicate input file";
+    Hashtbl.add seen path ();
     match Parser.parse_all file (read file) with
     | Ok tree -> Some tree
     | Error diagnostics ->

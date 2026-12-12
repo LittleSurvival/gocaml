@@ -115,7 +115,7 @@ def main():
     rng = random.Random(args.seed)
     suites = ["core", "semantic", "challenge"]
     if args.deep:
-        suites.extend(["named", "range", "slices", "structs"])
+        suites.extend(["named", "range", "slices", "structs", "methods"])
     seeds = [next(iter(case.sources.values()))
              for suite in suites
              for case in examples(suite) if len(case.sources) == 1]

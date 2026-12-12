@@ -15,6 +15,7 @@ type dependency = Global of int | Calls of string
 type control = { label : string option; start : loc; loop : bool }
 type context = {
   serial : int ref;
+  methods : (int * string, signature Lazy.t) Hashtbl.t;
   scopes : scope list;
   locals : I.var list ref;
   deps : dependency list ref;
