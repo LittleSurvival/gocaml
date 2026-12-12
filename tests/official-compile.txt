@@ -22,6 +22,7 @@ fixedbugs/bug173.go
 fixedbugs/bug174.go
 fixedbugs/bug216.go
 fixedbugs/bug267.go
+fixedbugs/bug288.go
 fixedbugs/bug391.go
 fixedbugs/bug399.go
 fixedbugs/bug420.go
@@ -58,6 +59,7 @@ fixedbugs/issue32680b.go
 fixedbugs/issue33903.go
 fixedbugs/issue34520.go
 fixedbugs/issue35652.go
+fixedbugs/issue36259.go
 fixedbugs/issue37246.go
 fixedbugs/issue38698.go
 fixedbugs/issue40746.go

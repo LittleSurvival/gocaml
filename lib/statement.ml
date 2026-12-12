@@ -8,6 +8,14 @@ let scoped c f =
   let result = f child in
   check_used (current child); result
 
+(* An array whose elements can escape through a slice must have a fresh
+   identity on every execution of its declaration. LLVM lowering only
+   allocates backing storage for variables that are actually sliced. *)
+let fresh_arrays vars =
+  List.filter_map (fun (v:I.var) -> match I.underlying v.ty with
+    | I.Array _ -> Some (I.Fresh v)
+    | _ -> None) vars
+
 let declare c (b:Ast.binding) =
   let scope = current c in
   match b.iota with
@@ -21,7 +29,7 @@ let declare c (b:Ast.binding) =
         if id.it = "_" then None else
         let v = local c ty in
         define ~check_use:true scope id (lazy (Variable v)); Some v) b.names types in
-      [I.Set(vars,values)]
+      fresh_arrays (List.filter_map Fun.id vars) @ [I.Set(vars,values)]
 
 let destination ?(read=false) c e =
   match (strip e).it with
@@ -43,7 +51,7 @@ let destination ?(read=false) c e =
 let assign c at left short values =
   let ts = kinds values in
   arity at (List.length left) (List.length ts);
-  let added = ref false in
+  let added = ref [] in
   let names = Hashtbl.create 8 in
   let lhs e ty =
     if not short then destination c e else
@@ -53,12 +61,12 @@ let assign c at left short values =
       Hashtbl.add names id.it ();
       if Hashtbl.mem (current c) id.it then destination c e else
       let v = local c ty in
-      added := true;
+      added := v :: !added;
       define ~check_use:true (current c) id (lazy (Variable v)); Some (I.Slot v,ty)) in
   let vars = List.map2 lhs left ts in
-  if short && not !added then error at "no new variables on left of :=";
+  if short && !added=[] then error at "no new variables on left of :=";
   let types = List.map2 (fun v ty -> match v with Some (_,t) -> t | None -> ty) vars ts in
-  I.Assign(List.map (Option.map fst) vars,coerce at types values)
+  fresh_arrays (List.rev !added) @ [I.Assign(List.map (Option.map fst) vars,coerce at types values)]
 
 let update c e op rhs =
   let operand x index ty =
@@ -123,7 +131,7 @@ and statement c s =
       List.iter (fun a -> ignore (Lazy.force (alias c (current c) a))) aliases; []
   | Expr e -> [invoke c e]
   | Inc (e,op) -> [update c e (if op="++" then "+" else "-") (Term.num Z.one)]
-  | Assign (left,("="|":=" as op),right) -> [assign c at left (op=":=") (group c right)]
+  | Assign (left,("="|":=" as op),right) -> assign c at left (op=":=") (group c right)
   | Assign ([lhs],op,[rhs]) ->
       [update c lhs (String.sub op 0 (String.length op - 1)) (expression c rhs)]
   | Assign _ -> error at "invalid compound assignment"
@@ -143,7 +151,10 @@ and statement c s =
   | For (init,cond,post,body) -> scoped c (fun c ->
       let setup = optional c init in
       let test = Option.map (condition c) cond in
-      let step = optional c post in
+      (* Since Go 1.22, the next variable is created before post, including
+         a continue edge. It initially holds the previous iteration's value. *)
+      let rebind = List.filter (function I.Fresh _ -> true | _ -> false) setup in
+      let step = rebind @ optional c post in
       setup @ [I.Loop(test,block {c with in_loop=true} body,step)])
   | Range (left,op,e,body) -> scoped c (fun c -> range c at left op e body)
   | Switch (init,tag,arms) -> scoped c (fun c -> switch c at init tag arms)
@@ -192,7 +203,7 @@ and range c at left op e body =
     | [_;_] when slice -> [i; {I.ty=T.element_type at ty; op=I.Index(x,i)}]
     | _ -> error at "too many range variables" in
   let prefix = if left=[] then [] else
-    [assign c at left (op=":=") (Singles (List.map T.runtime values))] in
+    assign c at left (op=":=") (Singles (List.map T.runtime values)) in
   let body = block {c with in_loop=true} body in
   init @ [set counter (T.zero counter.ty); I.Loop(Some test,prefix @ body,[next])]
 

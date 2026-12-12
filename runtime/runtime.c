@@ -230,6 +230,17 @@ void gc_make(gc_header *out, uint64_t len, uint64_t cap, uint64_t width) {
     *out = (gc_header){backing(cap, width), 0, len, cap};
 }
 
+/* A new block declaration or Go 1.22 loop iteration has new storage.
+ * Copying the old value is required for the loop post statement. The
+ * descriptor initially owns an all-zero array created by gc_make. */
+void gc_fresh(gc_header *s, uint64_t width) {
+    gc_header old = *s;
+    gc_make(s, old.len, old.len, width);
+    if (old.len)
+        memcpy(s->root, old.root, old.len * width);
+    gc_release(old.root);
+}
+
 /* Conversion always copies. Sharing storage with mutable slices would let
  * subsequent writes change an immutable Go string. Even "" yields a
  * non-nil slice. Unlike byte conversion, rune conversion transcodes UTF-8. */
@@ -284,12 +295,12 @@ unsigned char *gc_from_slice(const unsigned char *s, uint64_t count,
 
 static _Noreturn void view_error(uint64_t value, uint64_t bound, int negative,
                                  const char *before, const char *after,
-                                 int capacity) {
+                                 const char *limit) {
     fprintf(stderr, "panic: runtime error: slice bounds out of range [%s", before);
     if (negative) {
         fprintf(stderr, "-%" PRIu64 "%s]\n", (uint64_t)0 - value, after);
-    } else if (capacity) {
-        fprintf(stderr, "%" PRIu64 "] with capacity %" PRIu64 "\n", value, bound);
+    } else if (limit) {
+        fprintf(stderr, "%" PRIu64 "] with %s %" PRIu64 "\n", value, limit, bound);
     } else {
         const char *suffix = strcmp(after, "::") == 0 ? ":" : "";
         fprintf(stderr, "%" PRIu64 ":%" PRIu64 "%s]\n", value, bound, suffix);
@@ -298,15 +309,17 @@ static _Noreturn void view_error(uint64_t value, uint64_t bound, int negative,
 }
 
 /* flags bits 0..2 mark signed lo, hi and max. Bit 3 is full-slice syntax.
+ * Bit 4 selects an array source, so a bound error reports length.
  * Validation proceeds from the highest bound to the lowest. */
 void gc_view(gc_header *s, uint64_t lo, uint64_t hi, uint64_t max, int32_t flags) {
     int full = flags & 8;
+    const char *limit = (flags & 16) ? "length" : "capacity";
     if (max > s->cap)
-        view_error(max, s->cap, (flags & 4) && max > INT64_MAX, "::", "", 1);
+        view_error(max, s->cap, (flags & 4) && max > INT64_MAX, "::", "", limit);
     if (hi > max)
-        view_error(hi, max, (flags & 2) && hi > INT64_MAX, ":", full ? ":" : "", !full);
+        view_error(hi, max, (flags & 2) && hi > INT64_MAX, ":", full ? ":" : "", full ? NULL : limit);
     if (lo > hi)
-        view_error(lo, hi, (flags & 1) && lo > INT64_MAX, "", full ? "::" : ":", 0);
+        view_error(lo, hi, (flags & 1) && lo > INT64_MAX, "", full ? "::" : ":", NULL);
     s->offset += lo;
     s->len = hi - lo;
     s->cap = max - lo;

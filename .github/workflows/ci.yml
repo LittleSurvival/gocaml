@@ -23,6 +23,7 @@ jobs:
           make test
           python3 tests_frontend/type_matrix.py
           python3 tests/upstream.py --project euler
+          python3 tests/upstream.py --project collatz
       - name: Instrumented compiler mutation
         run: |
           build=$(mktemp -d)

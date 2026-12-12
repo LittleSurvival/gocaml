@@ -41,11 +41,16 @@ def check(work):
     for flag in ('-O0', '-O2'):
         ll = compile_go(flag, '--emit-llvm', '-o', '-').stdout
         assert re.search(rb'(?m)^define (?:noundef )?i32 @main\(\)', ll)
+        assert ll == compile_go(flag, '--emit-llvm', '-o', '-').stdout
         out = work / "程式"
         compile_go(flag, '-o', out)
         verify_program(out)
+        compile_go(flag, '-o', 'second')
+        assert out.read_bytes() == (work / 'second').read_bytes()
         for mode, name in [('-S', 'out.s'), ('-c', 'out.o')]:
             compile_go(flag, mode, '-o', name)
+            compile_go(flag, mode, '-o', 'second')
+            assert (work / name).read_bytes() == (work / 'second').read_bytes()
             command('clang', name, ROOT / 'runtime/runtime.c', '-o', out)
             verify_program(out)
     compile_go('-o', source, ok=False)
@@ -59,7 +64,7 @@ def check(work):
     assert result.stderr.count(b': error: ') >= 2, result.stderr
     assert out.read_bytes() == previous
     assert not list(work.glob('*.part'))
-    print("CLI modes, no-Go PATH, UTF-8, diagnostics, output preservation passed")
+    print("CLI modes, repeatability, no-Go PATH, UTF-8, diagnostics, output preservation passed")
 
 
 if __name__ == '__main__':

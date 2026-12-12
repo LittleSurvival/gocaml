@@ -28,9 +28,9 @@ let write path data =
   Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
     output_string ch data; close_out ch)
 
-let run prog args =
+let run ?(stdin=Unix.stdin) prog args =
   let pid = Unix.create_process prog (Array.of_list (prog::args))
-    Unix.stdin Unix.stdout Unix.stderr in
+    stdin Unix.stdout Unix.stderr in
   match snd (Unix.waitpid [] pid) with
   | Unix.WEXITED 0 -> ()
   | Unix.WEXITED n -> failwith (Printf.sprintf "%s exited with status %d" prog n)
@@ -63,7 +63,11 @@ let emit program =
       write source (Llvm.emit program);
       let passes = if !optimize then "verify,default<O2>,verify" else "verify" in
       let lower path =
-        run "opt" ["-S"; "-passes=" ^ passes; source; "-o"; path] in
+        (* LLVM uses the input path as its module ID. Keep temporary names
+           out of both textual IR and the native object's file symbol. *)
+        let stdin = Unix.openfile source [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 in
+        Fun.protect ~finally:(fun () -> Unix.close stdin) (fun () ->
+          run ~stdin "opt" ["-S"; "-passes=" ^ passes; "-"; "-o"; path]) in
       let codegen ir filetype path =
         run "llc" [if !optimize then "-O=2" else "-O=0"; "-relocation-model=pic";
                    "-filetype=" ^ filetype; ir; "-o"; path] in

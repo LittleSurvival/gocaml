@@ -17,7 +17,7 @@ check: all
 	python3 tests/verify.py --suite core --suite official --suite challenge --suite semantic --suite named --suite range --suite slices --suite structs --fuzz 12 --slice-fuzz 6
 
 test: check
-	python3 tests_backend/check.py --sanitize-runtime
+	python3 tests_backend/check.py --sanitize-generated
 
 bench: all
 	python3 bench/run.py --repeats 3 --jobs 2

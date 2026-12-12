@@ -3,11 +3,13 @@
 open Ir
 open Printf
 
-let prelude = {|target triple = "x86_64-pc-linux-gnu"
+let prelude = {|source_filename = "gocaml"
+target triple = "x86_64-pc-linux-gnu"
 
 %str = type { ptr, i64 }
 %slice = type { ptr, i64, i64, i64 }
 declare void @gc_make(ptr, i64, i64, i64)
+declare void @gc_fresh(ptr, i64)
 declare void @gc_view(ptr, i64, i64, i64, i32)
 declare void @gc_append(ptr, ptr, i64, i64)
 declare i64 @gc_copy(ptr, i64, ptr, i64, i64)
@@ -67,7 +69,51 @@ let symbol name =
 
 let slot v = (if v.global then "@g" else "%v") ^ string_of_int v.id
 
+(* Taking an array slice observes storage identity across assignments,
+   calls and returns. Mark every viewed variable, including globals referenced
+   by a different function. Other arrays stay plain LLVM aggregates. *)
+let viewed_arrays program =
+  let found = Hashtbl.create 8 in
+  let rec expr e = match e.op with
+    | Load _ | Const _ | Nil -> ()
+    | Len x | Cap x | Unary (_,x) | Convert x | Field (x,_) -> expr x
+    | Binary (_,x,y) | AppendSlice (x,y) | Copy (x,y) | Index (x,y)
+    | Decode (x,y) | DecodeWidth (x,y) -> expr x; expr y
+    | Make (n,m) -> expr n; Option.iter expr m
+    | Literal items -> List.iter (fun (_,x) -> expr x) items
+    | Call (_,args) -> List.iter expr args
+    | Before (_,_,args,x) | Append (x,args) -> expr x; List.iter expr args
+    | Slice (x,l,h) -> expr x; List.iter (Option.iter expr) [l;h]
+    | View (x,l,h,m) ->
+        (match x.ty,x.op with
+         | Array _, Load v -> Hashtbl.replace found v.id ()
+         | Array _, _ -> invalid_arg "slice of an unaddressable array"
+         | _ -> expr x);
+        List.iter (Option.iter expr) [l;h;m]
+  in
+  let rhs = function Values xs | Multi (_,xs,_) -> List.iter expr xs in
+  let target = function
+    | Slot _ | FieldSlot _ -> ()
+    | Element (_,i) -> expr i
+    | SliceElement (x,i) -> expr x; expr i
+  in
+  let rec block stmts = List.iter (function
+    | Fresh _ | Break | Continue -> ()
+    | Set (_,r) | Return r -> rhs r
+    | Assign (lhs,r) -> List.iter (Option.iter target) lhs; rhs r
+    | Update (_,i,_,y) -> expr i; expr y
+    | SliceUpdate (x,i,_,y) -> expr x; expr i; expr y
+    | Clear x | Panic (_,x) -> expr x
+    | Invoke (_,xs,_) | Output (_,xs) -> List.iter expr xs
+    | If (x,yes,no) -> expr x; block yes; block no
+    | Loop (test,body,post) -> Option.iter expr test; block body; block post
+    | Switch arms -> List.iter (fun (test,body,_) -> Option.iter expr test; block body) arms
+  ) stmts in
+  List.iter (fun fn -> block fn.body) program.funcs;
+  found
+
 type builder = {
+  viewed : (int,unit) Hashtbl.t;
   data : Buffer.t;
   entry : Buffer.t;
   code : Buffer.t;
@@ -154,13 +200,28 @@ let rec ownership b action ty value = match ty with
 let retain b ty value = ownership b "retain" ty value
 let release b (ty, value) = ownership b "release" ty value
 
-let load b (v : var) = temp b "load %s, ptr %s" (llvm_type v.ty) (slot v)
+let boxed b v = Hashtbl.mem b.viewed v.id
+let storage b (v : var) = if boxed b v then "%slice" else llvm_type v.ty
+let descriptor b v = temp b "load %%slice, ptr %s" (slot v)
+let address b v =
+  if boxed b v then temp b "extractvalue %%slice %s, 0" (descriptor b v)
+  else slot v
+
+let load b (v : var) = temp b "load %s, ptr %s" (llvm_type v.ty) (address b v)
 
 let drop_slot b (v : var) =
   if managed v.ty then release b (v.ty, load b v)
 
+(* Assignment overwrites a boxed array in place. Only rebinding or leaving
+   scope may release its backing, which may still be owned by escaped slices. *)
+let release_storage b (v : var) =
+  if boxed b v then (
+    let root = address b v in
+    instr b "call void @gc_release(ptr %s)" root)
+  else drop_slot b v
+
 let store b (v : var) value =
-  instr b "store %s %s, ptr %s" (llvm_type v.ty) value (slot v)
+  instr b "store %s %s, ptr %s" (llvm_type v.ty) value (address b v)
 
 let cast_int b src dst value =
   let from_bits = width src and to_bits = width dst in
@@ -366,6 +427,12 @@ let element_size ty =
   let elem = slice_element ty in
   if elem = Bool then 1 else width elem / 8
 
+let initialize_storage b v =
+  if boxed b v then (
+    let n, elem = array_type v.ty in
+    instr b "call void @gc_make(ptr %s, i64 %d, i64 %d, i64 %d)"
+      (slot v) n n (element_size (SliceTy elem)))
+
 let slice_len b value = temp b "extractvalue %%slice %s, 2" value
 let capacity b value = temp b "extractvalue %%slice %s, 3" value
 let slice_address b ty value index =
@@ -435,7 +502,14 @@ let rec expression b expr =
       ) elements;
       value
   | View (x,lo,hi,m) ->
-      let value = expression b x in
+      let value, array_flag = match x.ty,x.op with
+        | Array _, Load v when boxed b v ->
+            let desc = descriptor b v in
+            retain b expr.ty desc;
+            desc,16
+        | SliceTy _,_ -> expression b x,0
+        | _ -> invalid_arg "invalid view source"
+      in
       let bound default = function
         | None -> default (), 0
         | Some e -> evaluate_index b e
@@ -443,7 +517,7 @@ let rec expression b expr =
       let lo, ls = bound (fun () -> "0") lo in
       let hi, hs = bound (fun () -> slice_len b value) hi in
       let limit, ms = bound (fun () -> capacity b value) m in
-      let flags = ls + 2*hs + 4*ms + 8*Bool.to_int (Option.is_some m) in
+      let flags = ls + 2*hs + 4*ms + 8*Bool.to_int (Option.is_some m) + array_flag in
       let ptr = spill b expr.ty value in
       instr b "call void @gc_view(ptr %s, i64 %s, i64 %s, i64 %s, i32 %d)"
         ptr lo hi limit flags;
@@ -573,7 +647,7 @@ let rec expression b expr =
       string_of_int n
   | Index (({ty=Array (_,elem);_} as x), n) ->
       let base = match x.op with
-        | Load v -> slot v
+        | Load v -> address b v
         | _ -> spill b x.ty (expression b x)
       in
       let addr = checked_address b x.ty base (evaluate_index b n) in
@@ -703,7 +777,7 @@ let output b printer args =
   instr b "call void @gc_flush(i32 %d)" stream
 
 let return b slots vs =
-  List.iter (drop_slot b) slots;
+  List.iter (release_storage b) slots;
   match vs with
   | [] -> finish b "ret void"
   | [v] -> finish b "ret %s" (typed v)
@@ -718,6 +792,10 @@ type targets = { break_to : string option; continue_to : string option }
 
 let rec statements b slots targets stmts =
   let statement = function
+    | Fresh v ->
+        if boxed b v then (
+          let _, elem = array_type v.ty in
+          instr b "call void @gc_fresh(ptr %s, i64 %d)" (slot v) (element_size (SliceTy elem)))
     | Assign (targets, rhs) ->
         (* Phase one evaluates indices and RHS expressions from left to right.
            In phase two, each store checks its bounds at its own turn. *)
@@ -739,7 +817,7 @@ let rec statements b slots targets stmts =
           | Some (Element (v, index)) ->
               let i = evaluate_index b index in
               fun value ->
-                let address = checked_address b v.ty (slot v) i in
+                let address = checked_address b v.ty (address b v) i in
                 instr b "store %s, ptr %s" (typed value) address
         in
         let writers = List.map prepare targets in
@@ -763,7 +841,7 @@ let rec statements b slots targets stmts =
     | Update (v, index, op, rhs) ->
         let i = evaluate_index b index in
         let y = expression b rhs in
-        let addr = checked_address b v.ty (slot v) i in
+        let addr = checked_address b v.ty (address b v) i in
         let _, elem = array_type v.ty in
         let x = temp b "load %s, ptr %s" (llvm_type elem) addr in
         let updated = binary b op elem x rhs.ty y in
@@ -858,7 +936,8 @@ let emit_function b fn =
   b.current <- "entry";
   b.closed <- false;
   let slots = fn.params @ fn.locals in
-  List.iter (fun v -> instr b "%s = alloca %s" (slot v) (llvm_type v.ty)) slots;
+  List.iter (fun v -> instr b "%s = alloca %s" (slot v) (storage b v)) slots;
+  List.iter (initialize_storage b) slots;
   List.iteri (fun i v -> store b v (sprintf "%%a%d" i)) fn.params;
   (* A return may bypass any local declaration, so cleanup must be safe
      for all slots, even those that have not executed a Set yet. *)
@@ -874,18 +953,19 @@ let emit_function b fn =
   Buffer.add_string b.data "}\n"
 
 let emit program =
-  let b = { data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
+  let b = { viewed = viewed_arrays program; data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
             serial = 0; current = ""; closed = true } in
   Buffer.add_string b.data prelude;
   List.iter (fun v ->
-    bprintf b.data "%s = internal global %s zeroinitializer\n" (slot v) (llvm_type v.ty)
+    bprintf b.data "%s = internal global %s zeroinitializer\n" (slot v) (storage b v)
   ) program.globals;
   List.iter (emit_function b) program.funcs;
   Buffer.clear b.code;
   Buffer.add_string b.code "\ndefine i32 @main() {\n";
   start b "entry";
+  List.iter (initialize_storage b) program.globals;
   instr b "call void %s()" (symbol "main");
-  List.iter (drop_slot b) program.globals;
+  List.iter (release_storage b) program.globals;
   finish b "ret i32 0";
   Buffer.add_string b.code "}\n";
   Buffer.add_buffer b.data b.code;

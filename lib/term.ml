@@ -277,4 +277,11 @@ let slice at s lo hi limit =
        | _ -> ());
       runtime {ty=s.kind; op=Slice(source,lo,hi)}
   | SliceTy _ -> runtime {ty=s.kind; op=View(source,lo,hi,limit)}
+  | Array (n,elem) ->
+      (match source.op with
+       | Load _ -> ()
+       | _ -> error at "array is not addressable");
+      let end_ = Some (plain Int (Number (Z.of_int n))) in
+      List.iter (fun b -> ordered at b end_) [lo;hi;limit];
+      runtime {ty=SliceTy elem; op=View(source,lo,hi,limit)}
   | _ -> error at "unsupported slice of %s" (name s.kind)

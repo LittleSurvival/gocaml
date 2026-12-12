@@ -61,7 +61,10 @@ let check (p:program) =
        | Make (n,m) -> ignore (slice e.ty); int n; Option.iter int m
        | Cap x -> ignore (slice (expr x)); require "capacity" (e.ty=Int)
        | View (x,lo,hi,m) ->
-           same x; ignore (slice e.ty);
+           let elem = slice e.ty in
+           (match expr x,x.op with
+            | Array (_,t),Load _ -> require "array view" (t=elem)
+            | t,_ -> require "slice view" (t=e.ty));
            List.iter (Option.iter int) [lo;hi;m];
            require "full slice needs high bound" (m=None || hi<>None)
        | Append (x,xs) ->
@@ -140,6 +143,7 @@ let check (p:program) =
         (if op="<<" || op=">>" then integer b
          else t=b && List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^"])) in
     let rec block loop breakable = List.iter (function
+      | Fresh v -> var v; require "fresh global" (not v.global); ignore (array v.ty)
       | Assign (targets,values) ->
           let ts = rhs values in
           require "assignment arity" (List.length targets = List.length ts);

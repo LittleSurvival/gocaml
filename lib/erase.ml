@@ -48,6 +48,7 @@ let target = function
   | Element (v,index) -> Element (variable v,expression index)
 
 let rec statement = function
+  | Fresh v -> Fresh (variable v)
   | Assign (targets,rhs) -> Assign (List.map (Option.map target) targets,values rhs)
   | Clear x -> Clear (expression x)
   | SliceUpdate (x,index,op,rhs) ->

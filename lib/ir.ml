@@ -57,6 +57,7 @@ type target =
   | SliceElement of expr * expr
   | FieldSlot of var * int
 type stmt =
+  | Fresh of var (* rebind an array variable, preserving its current value *)
   | SliceUpdate of expr * expr * string * expr
   | Clear of expr
   | Assign of target option list * rhs (* evaluate indices and RHS before stores *)
