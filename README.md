@@ -21,10 +21,11 @@
 
 <p>
     <a href="#-quick-start">Quick start</a> •
-    <a href="docs/INSTALL.md">Install</a> •
-    <a href="#-language-support">Language support</a> •
-    <a href="#-compiler-pipeline">Pipeline</a> •
+    <a href="#-installation">Installation</a> •
     <a href="#-usage">Usage</a> •
+    <a href="#-language-support">Language support</a> •
+    <a href="#-standard-library">Standard library</a> •
+    <a href="#-compiler-pipeline">Pipeline</a> •
     <a href="#-testing">Testing</a> •
     <a href="docs/README.md">Docs</a>
 </p>
@@ -33,33 +34,27 @@
 
 ---
 
-The lexer, parser, type checker, constant evaluator, IR, and LLVM IR generator are all implemented in this repository. LLVM generates machine code for the host. The linker produces PE32+ executables on Windows and ELF executables on Linux.
+gocaml compiles Go source to native code through LLVM. Its OCaml front end parses your files, checks types, evaluates constants, and verifies the intermediate representation. Your code and compiler options never go to the official Go compiler.
 
 > [!WARNING]
-> gocaml is under active development. It does not yet implement the full Go specification and is not ready for production use. See [Language support](#-language-support) and [Known issues](docs/design/KNOWN_ISSUES.md) for the current scope.
-
-## ✨ Highlights
-
-- 🧩 **Self-built front end**: hand-written lexer and parser, full scope and type checking, and arbitrary-precision constant evaluation with Zarith.
-- 🔍 **Verified IR**: a typed, structured IR is checked by `Verify` for storage, calls, and control flow before any LLVM IR is emitted.
-- ⚡ **LLVM back end**: -O0 and -O2, with output as LLVM IR, assembly, object files, or executables.
-- 📦 **Standard library SDK**: a prebuilt SDK can import every public standard library package on this platform, reached through a typed native bridge.
-- 🧪 **Differential testing**: Go 1.22.12 is the reference implementation for stdout, stderr, and exit status, backed by fuzzing and mutation testing.
-- 📥 **Relocatable install**: per-user or system-wide installs that need neither Go, OCaml, nor the source tree afterwards.
-- 🚫 **No fake support**: unsupported syntax or semantics produce a positioned diagnostic and a non-zero exit, never a partial artifact.
+> gocaml is experimental and implements a [subset of Go 1.22](#-language-support). Features such as goroutines, user-defined generics, and automatic `go.mod` loading are still missing. Check the [known limitations](docs/design/KNOWN_ISSUES.md) before trying an existing project.
 
 ## 🚀 Quick start
 
+Run the [Windows](#windows-x64) or [Linux](#linux-x86-64) commands from the repository root to install `gocaml` for your account. You can also [install for all users](#-installation) or [build without installing](#-building-from-source).
+
 ### Windows x64
 
-With Git for Windows and 64-bit Python 3.10 or later on PATH, run these commands in PowerShell from the repository root. The first command prepares a private build toolchain. The second builds the compiler and SDK, then installs them for your account.
+Use PowerShell with [Git for Windows](https://gitforwindows.org/) and [64-bit Python 3.10+](https://www.python.org/downloads/windows/) on `PATH`. No WSL is required.
 
 ```powershell
 .\build.cmd setup
 .\build.cmd install
 ```
 
-Open a new terminal in the project directory to compile the example. The installed command works from any directory.
+`setup` prepares a private toolchain with OCaml, WinLibs, and Go 1.22.12. Allow several GB of disk space. `install` builds the compiler and SDK and adds the command directory to your user `PATH`.
+
+Open a **new terminal** in the repository root to run the example.
 
 ```powershell
 gocaml --version
@@ -67,87 +62,170 @@ gocaml -O2 -o words.exe .\examples\stdlib.go
 .\words.exe
 ```
 
-For a local build without installation, use `.\build.cmd` and run `.\_windows\bin\gocaml.exe`. The native Windows compiler and its output run without WSL.
+The version should include `windows/amd64`. If an older WSL alias or function takes precedence, use `Get-Command gocaml -All` to find it.
 
 ### Linux x86-64
 
-Run the following commands on Ubuntu 24.04, including WSL Ubuntu for Linux targets.
+On Ubuntu 24.04 or WSL Ubuntu, install the build dependencies and **Linux Go 1.22.12**. The Makefile checks `~/sdk/go1.22.12/bin` first, then `PATH`.
 
 ```sh
-# 1. Install build dependencies
 sudo apt-get update
 sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \
-    libuucp-ocaml-dev llvm clang gcc libc6-dev make curl ca-certificates
+    libuucp-ocaml-dev llvm clang gcc libc6-dev make python3 curl ca-certificates
+```
 
-# 2. Build the compiler and standard library SDK, then install to /usr/local
-make -j2 install-system
+<details>
+<summary><b>Need Go 1.22.12? Prepare it for this shell</b></summary>
 
-# 3. Check the install and compile an example
+```sh
+d=$(mktemp -d)
+curl -fsSL https://go.dev/dl/go1.22.12.linux-amd64.tar.gz -o "$d/go.tgz"
+echo "4fa4f869b0f7fc6bb1eb2660e74657fbf04cdd290b5aef905585c86051b34d43  $d/go.tgz" | sha256sum -c - &&
+    tar -C "$d" -xzf "$d/go.tgz" && export PATH="$d/go/bin:$PATH"
+go version
+```
+
+</details>
+
+Build, install, and run the same example. Add the `export` line to your shell profile if `~/.local/bin` is missing from `PATH` in new terminals.
+
+```sh
+make -j2 install
+export PATH="$HOME/.local/bin:$PATH"
 gocaml --version
-gocaml -O2 -o /tmp/words examples/stdlib.go
-/tmp/words
+gocaml -O2 -o words examples/stdlib.go
+./words
 ```
 
-> [!NOTE]
-> Building the standard library SDK requires Linux [Go 1.22.12](docs/verification/TESTING.md). The Makefile prefers `~/sdk/go1.22.12/bin`. Once installed, compiling Go programs only needs LLVM 18 `opt`, `llc`, `clang`, and the system linker.
+### Expected output
 
-[`examples/stdlib.go`](examples/stdlib.go) counts mixed Chinese and English words, sorts them, encodes the result as JSON, and hashes it with SHA-256:
-
-<table>
-<tr>
-<th>Source</th>
-<th>Output</th>
-</tr>
-<tr>
-<td>
-
-```go
-counts := make(map[string]int)
-keys := []string{}
-for _, word := range strings.Fields("Go OCaml 台灣 Go 台灣 Go") {
-    n, found := counts[word]
-    if !found {
-        keys = append(keys, word)
-    }
-    counts[word] = n + 1
-}
-slices.Sort(keys)
-data, err := json.Marshal(counts)
-if err != nil {
-    panic(err.Error())
-}
-digest := sha256.Sum256(data)
-fmt.Printf("%s\n%s\nsha256=%s\n", strings.Join(keys, ", "),
-    string(data), hex.EncodeToString(digest[:]))
-```
-
-</td>
-<td>
+[`examples/stdlib.go`](examples/stdlib.go) counts words, sorts the keys, and prints the SHA-256 digest of the JSON bytes. Both platforms print the same three lines.
 
 ```text
 Go, OCaml, 台灣
 {"Go":3,"OCaml":1,"台灣":2}
-sha256=0f9037d198da83aae7fdec7c15d72cbe
-       69f068f495bdf249b4c8ad919b2c7898
+sha256=0f9037d198da83aae7fdec7c15d72cbe69f068f495bdf249b4c8ad919b2c7898
 ```
 
-</td>
-</tr>
-</table>
+<details>
+<summary><b>View the complete Go example</b></summary>
 
-> [!NOTE]
-> The hash is printed on a single line; it is wrapped here for layout.
+```go
+package main
 
-## 🧭 Goals and non-goals
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+)
 
-| 🎯 Goals | 🙅 Non-goals |
+func main() {
+	counts := make(map[string]int)
+	keys := []string{}
+	for _, word := range strings.Fields("Go OCaml 台灣 Go 台灣 Go") {
+		n, found := counts[word]
+		if !found {
+			keys = append(keys, word)
+		}
+		counts[word] = n + 1
+	}
+	slices.Sort(keys)
+	data, err := json.Marshal(counts)
+	if err != nil {
+		panic(err.Error())
+	}
+	digest := sha256.Sum256(data)
+	fmt.Printf("%s\n%s\nsha256=%s\n", strings.Join(keys, ", "), string(data), hex.EncodeToString(digest[:]))
+}
+```
+
+</details>
+
+## 📥 Installation
+
+Once `gocaml` is on `PATH`, you can compile from any directory without Go, OCaml, or the source tree. Keep the installed SDK for standard library imports and the native tools below for code generation. Compiled programs run without gocaml or its SDK.
+
+| Host | Keep available for compilation | Object file | Executable |
+| --- | --- | --- | --- |
+| Windows x64 | WinLibs from `setup` or a compatible installation on `PATH` | COFF (`a.obj`) | PE32+ (`a.exe`) |
+| Linux x86-64 | LLVM 18 (`opt`, `llc`, `clang`) and the system linker | ELF (`a.o`) | ELF (`a.out`) |
+
+The build host determines the target. Native Windows builds produce Windows executables. WSL builds produce Linux executables. Cross-compilation is unavailable.
+
+### Windows for all users
+
+With the [Windows prerequisites](#windows-x64) installed, prepare the tools and build in a regular PowerShell window.
+
+```powershell
+.\build.cmd setup
+.\build.cmd
+```
+
+Open PowerShell **as administrator** in the same directory. Skip `setup-system` if compatible WinLibs tools are already on the system `PATH`.
+
+```powershell
+.\build.cmd setup-system
+.\build.cmd install-system --no-build
+```
+
+`setup-system` provisions shared WinLibs. `--no-build` verifies the hashes of the existing compiler and SDK before installing them. Open a new terminal and run `gocaml --version`.
+
+### Linux for all users
+
+After installing the [Linux prerequisites](#linux-x86-64), run `make -j2 install-system` as your regular user. The Makefile invokes `sudo` only when writing or removing system files.
+
+### Update or remove
+
+| Scope | Install or update | Uninstall | Command directory |
+| --- | --- | --- | --- |
+| Windows, current user | `.\build.cmd install` | `.\build.cmd uninstall` | `%LOCALAPPDATA%\Programs\gocaml\bin` |
+| Windows, all users | [Build and install as above](#windows-for-all-users) | `.\build.cmd uninstall-system` (administrator) | `%ProgramFiles%\gocaml\bin` |
+| Linux, current user | `make install` | `make uninstall` | `~/.local/bin` |
+| Linux, all users | `make install-system` | `make uninstall-system` | `/usr/local/bin` |
+
+For a custom location, use `.\build.cmd install --prefix D:\Tools\gocaml` on Windows or `make install PREFIX="$HOME/tools"` on Linux. Both leave `PATH` unchanged. Use the same prefix when uninstalling. See the [installation guide](docs/INSTALL.md) for toolchain locations, WSL, and staging with `DESTDIR`.
+
+## 💻 Usage
+
+```text
+gocaml [-O0|-O2] [--check|--emit-llvm|-S|-c] [--package IMPORTPATH=FILE.go]... [-o PATH] FILE.go...
+```
+
+<details>
+<summary><b>All options</b></summary>
+
+| Option | Description |
 | --- | --- |
-| Implement the complete language per the [Go 1.22 specification](https://github.com/golang/go/blob/go1.22.0/doc/go_spec.html), with Go 1.22.12 as the reference | Linking with Go objects produced by gc. The C boundary uses Microsoft x64 on Windows and System V AMD64 on Linux |
-| Cover the standard library as listed by `go list std` for Go 1.22.12 on linux/amd64 and windows/amd64 with `CGO_ENABLED=0` | Self-hosting. The compiler is written in OCaml |
-| Match the reference stdout, stderr, and exit status at both -O0 and -O2 | |
+| `-O0` | Disable LLVM optimizations (default) |
+| `-O2` | Enable the standard LLVM O2 pipeline |
+| `--check` | Parse and type-check a package, including non-main packages |
+| `--emit-llvm` | Emit verified textual LLVM IR |
+| `-S` | Emit assembly |
+| `-c` | Emit a relocatable object file |
+| `--package IMPORTPATH=FILE.go` | Provide a dependency package from source, one file per flag, repeatable |
+| `-o PATH` | The executable defaults to `a.exe` on Windows and `a.out` on Linux. Use `-o -` only with `--emit-llvm` and `-S` |
+| `--version` | Print the version and target platform |
 
-> [!IMPORTANT]
-> The official Go 1.22.12 toolchain is used for exactly two things: compiling the pinned standard library and bridge into `_stdlib/` while building the SDK, and serving as the reference implementation in differential tests. User source files and compiler options are never passed to the official Go compiler.
+Files of the same package are processed in command-line order. Every mode except `--check` requires a main package with a main function.
+
+</details>
+
+[`examples/sieve.go`](examples/sieve.go) finds the 25 primes below 100. Run these commands in PowerShell or a Linux shell to inspect each stage.
+
+```sh
+gocaml --check examples/sieve.go
+gocaml --emit-llvm examples/sieve.go
+gocaml -S examples/sieve.go
+gocaml -c examples/sieve.go
+gocaml -O2 examples/sieve.go
+```
+
+`--check` writes no files. The other commands produce `a.ll`, `a.s`, a native object, and an executable. Run `.\a.exe` on Windows or `./a.out` on Linux. Use `-o` to choose a different file name.
+
+For dependencies, pass `--package` once per source file. See [compiling `unicode/utf16` from source](docs/stdlib/README.md#直接編譯套件來源). Unsupported syntax produces a diagnostic with a source location and a nonzero exit status.
 
 ## 📊 Language support
 
@@ -159,21 +237,44 @@ sha256=0f9037d198da83aae7fdec7c15d72cbe
 | | Floating point | 🚧 |
 | | Arrays, slices, maps, structs | 🚧 |
 | | Complex numbers | 🚧 |
-| | Generics, user-defined interfaces, type assertions, general pointers | ❌ |
-| **Functions** | Multiple results, recursion, method expressions | ✅ |
+| | Generic type and function declarations, user-defined interfaces, type assertions, general pointers | ❌ |
+| **Functions** | Multiple results, recursion, value-receiver method expressions | ✅ |
 | | Methods (value receivers only) | 🚧 |
 | | Function literals (no captured outer variables) | 🚧 |
 | | Capturing closures, variadic declarations, defer, recover | ❌ |
-| **Control flow** | if, for, range, switch, labeled break/continue | ✅ |
+| **Control flow** | if, for, switch, labeled break/continue | ✅ |
+| | `range` over integers, strings, and supported arrays and slices | 🚧 |
 | | goto, select | ❌ |
 | **Concurrency** | goroutines, channels | ❌ |
 | **Packages** | Multi-file main package, source dependencies via `--package` | ✅ |
-| | Importing every public standard library package from the prebuilt SDK | 🚧 |
-| | go.mod loading, automatic file selection, build tag filtering | ❌ |
+| | Importing every public standard library package via the SDK | ✅ |
+| | Calling standard library APIs and compiling standard library source | 🚧 |
+| | `go.mod` loading, automatic file selection, build tag filtering | ❌ |
 | **Platform** | Windows x64 and Linux x86-64 | ✅ |
 | | Other operating systems and architectures, debug info, incremental builds | ❌ |
 
-The [standard library SDK](docs/stdlib/README.md) supports importing all 162 public packages on both targets. The language subset limits which APIs can be called. See the [Windows results](docs/stdlib/PACKAGES.windows.md), [Linux results](docs/stdlib/PACKAGES.md), and [known issues](docs/design/KNOWN_ISSUES.md).
+## 📦 Standard library
+
+The [SDK](docs/stdlib/README.md) provides a typed bridge to the Go 1.22.12 standard library. Both platforms can import all 162 public packages. API coverage depends on which Go types and language features each call requires.
+
+| What the tests verify | [Windows x64](docs/stdlib/PACKAGES.windows.md) | [Linux x86-64](docs/stdlib/PACKAGES.md) |
+| --- | ---: | ---: |
+| Public packages imported via the SDK | 162 / 162 | 162 / 162 |
+| API call tests compared with Go | 183 across 159 packages | 184 across 160 packages |
+| Selected official Go examples passed | 25 / 25 | 25 / 25 |
+| Packages whose Go source passes `--check` | 24 / 287 | 20 / 285 |
+
+The source survey checks syntax and types for packages with Go files, including internal and vendored packages. Separate tests [compile `unicode/utf8` and `unicode/utf16` from source and run their APIs](docs/stdlib/README.md#直接編譯套件來源) with an empty SDK. See the [test methodology](docs/stdlib/TESTING.md) for the Windows reference linker workaround and coverage limits.
+
+## 🧭 Goals and non-goals
+
+| 🎯 Goals | 🙅 Non-goals |
+| --- | --- |
+| Implement the complete language per the [Go 1.22 specification](https://github.com/golang/go/blob/go1.22.0/doc/go_spec.html), with Go 1.22.12 as the reference | Linking with Go objects produced by gc. The C boundary uses Microsoft x64 on Windows and System V AMD64 on Linux |
+| Cover the standard library as listed by `go list std` for Go 1.22.12 on linux/amd64 and windows/amd64 with `CGO_ENABLED=0` | Self-hosting. The compiler is written in OCaml |
+| Match the reference stdout, stderr, and exit status at both `-O0` and `-O2` | |
+
+The official Go 1.22.12 toolchain builds the pinned standard library and bridge when you build the SDK. It also provides the reference results for differential tests.
 
 ## 🔀 Compiler pipeline
 
@@ -192,124 +293,30 @@ flowchart LR
 
 | Stage | Modules | Responsibility |
 | --- | --- | --- |
-| Parsing | `Lexer`, `Parser` | Turn UTF-8 source into an AST, recovering at statement and declaration boundaries and reporting up to 10 errors |
-| Semantic analysis | `Sema`, `Scope`, `Expression`, `Statement`, `Term` | Build scopes, check types, evaluate constants, and lower to a typed structured IR |
+| Parsing | `Lexer`, `Parser` | Handwritten lexer and parser turn UTF-8 into an AST and recover at statement and declaration boundaries to report up to 10 errors |
+| Semantic analysis | `Sema`, `Scope`, `Expression`, `Statement`, `Term` | Build scopes, check types, evaluate integer constants with Zarith, and lower to a typed structured IR |
 | Type erasure | `Erase`, `Verify` | Lower to a machine representation while preserving evaluation order and side effects, then verify IR invariants |
 | Code generation | `Llvm` | Emit textual LLVM IR |
-| Optimization and linking | `opt`, `llc`, `clang` | Verify the IR, run the O2 pipeline, emit an object file, and link the runtime and SDK |
+| Optimization and linking | `opt`, `llc`, `clang` | Verify IR, optionally optimize with `-O2`, emit an object, and link the runtime and any required SDK |
 
-Native values use single-threaded reference counting; standard library objects are managed by the Go runtime. See [Architecture and memory management](docs/design/ARCHITECTURE.md) and [Design decisions](docs/design/DECISIONS.md).
-
-## 📥 Installation
-
-| Scope | Install or update | Uninstall | Command path |
-| --- | --- | --- | --- |
-| Windows, current user | `.\build.cmd install` | `.\build.cmd uninstall` | `%LOCALAPPDATA%\Programs\gocaml\bin\gocaml.exe` |
-| Windows, all users | `.\build.cmd install-system` | `.\build.cmd uninstall-system` | `%ProgramFiles%\gocaml\bin\gocaml.exe` |
-| Linux, all users | `make install-system` | `make uninstall-system` | `/usr/local/bin/gocaml` |
-| Linux, current user | `make install` | `make uninstall` | `~/.local/bin/gocaml` |
-
-Windows installs update PATH. For all users, provide WinLibs on the system PATH or run `.\build.cmd setup-system` in an elevated terminal. See the [installation guide](docs/INSTALL.md) for separate build and administrator steps.
-
-On Linux, a system install builds as the current user and only uses `sudo` to write or remove system files. If a per-user install is not found, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.profile`.
-
-<details>
-<summary><b>Optional Linux output through WSL</b></summary>
-
-Run `make install-system` inside WSL first, then use this separate PowerShell function. Replace `Ubuntu` if your distribution has a different name.
-
-```powershell
-function gocaml-linux { wsl.exe -d Ubuntu --exec /usr/local/bin/gocaml @args }
-gocaml-linux -O2 -o hello main.go
-wsl.exe -d Ubuntu --exec ./hello
-```
-
-Use relative paths with forward slashes. The output is a Linux x86-64 executable and must run under Linux or WSL.
-
-</details>
-
-<details>
-<summary><b>Custom prefix and packaging</b></summary>
-
-```sh
-make install PREFIX="$HOME/tools"
-make uninstall PREFIX="$HOME/tools"
-
-make install PREFIX=/usr DESTDIR="$PWD/pkg"
-```
-
-`PREFIX` and a non-empty `DESTDIR` must be absolute paths. The installed `bin/gocaml` is a relative link to `lib/gocaml/gocaml`, and the SDK lives in `lib/gocaml/_stdlib/`. Move `bin` and `lib` together and the compiler finds the SDK from its real location.
-
-</details>
-
-See [Installation and removal](docs/INSTALL.md) for details.
+Native values use single-threaded reference counting. The Go runtime manages standard library objects. See [Architecture and memory management](docs/design/ARCHITECTURE.md) and [Design decisions](docs/design/DECISIONS.md).
 
 ## 🔧 Building from source
 
-| Dependency | Purpose |
-| --- | --- |
-| Windows x64, Git for Windows, Python 3.10+ | Run `.\build.cmd setup` for OCaml 5.3, Dune, Zarith, Uucp, LLVM 19, MinGW-w64 and Windows Go 1.22.12 |
-| Ubuntu 24.04 (including WSL) | Linux build and run environment |
-| OCaml 4.14, dune, findlib, Zarith, Uucp | Building the Linux compiler |
-| LLVM 18 (opt, llc), clang, gcc, libc6-dev | Linux code generation and linking |
-| Go 1.22.12 (native amd64) | Building the standard library SDK and running reference tests only |
-| Python 3, make, time | Linux tests and benchmarks |
+For a local build, complete the toolchain setup in [Quick start](#-quick-start), then choose a target. These commands leave installed copies untouched.
 
-See [Testing](docs/verification/TESTING.md) for how to install Go. The Makefile prefers `~/sdk/go1.22.12/bin`.
+| Task | Windows x64 | Linux x86-64 |
+| --- | --- | --- |
+| Build the compiler and SDK | `.\build.cmd` | `make -j2` |
+| Build the compiler alone, without Go | `.\build.cmd core` | `make core` |
+| Build the SDK alone | `.\build.cmd stdlib` | `make stdlib` |
+| Check the local compiler | `.\_windows\bin\gocaml.exe --version` | `./gocaml --version` |
+| Remove local build artifacts | `.\build.cmd clean` | `make clean` |
 
-| Target | Description |
-| --- | --- |
-| `.\build.cmd` | Build the Windows compiler and its SDK under `_windows\bin`. Supports `core`, `stdlib`, `install`, `install-system` and `clean` |
-| `make` | Build the compiler `./gocaml` and the standard library SDK `_stdlib/` |
-| `make core` | Build only the compiler, without Go; the standard library cannot be imported |
-| `make stdlib` | Build only the standard library SDK |
-| `make install` / `make install-system` | Build and install; see [Installation](#-installation) |
-| `make clean` | Remove build artifacts from the source tree; installed files are untouched |
+The tested toolchains use OCaml 5.3 and LLVM 19 on Windows, OCaml 4.14 and LLVM 18 on Linux, and Dune, Zarith, and Uucp on both platforms. Building the SDK requires native Go 1.22.12.
 
 > [!TIP]
-> When moving an uninstalled `./gocaml`, take the sibling `_stdlib/` with it or point `GOCAML_STDLIB` at the SDK directory. `GOCAML_STDLIB` takes precedence over the install location. Keep the SDK for the same operating system as the compiler.
-
-## 💻 Usage
-
-```text
-gocaml [-O0|-O2] [--check|--emit-llvm|-S|-c] [--package IMPORTPATH=FILE.go]... [-o PATH] FILE.go...
-```
-
-<details>
-<summary><b>All options</b></summary>
-
-| Option | Description |
-| --- | --- |
-| `-O0` | Disable LLVM optimizations (default) |
-| `-O2` | Enable the standard LLVM O2 pipeline |
-| `--check` | Parse and type-check only; also accepts non-main packages |
-| `--emit-llvm` | Emit verified textual LLVM IR |
-| `-S` | Emit assembly |
-| `-c` | Emit a relocatable object file |
-| `--package IMPORTPATH=FILE.go` | Provide a dependency package from source, one file per flag, repeatable |
-| `-o PATH` | The executable defaults to `a.exe` on Windows and `a.out` on Linux. Use `-o -` only with `--emit-llvm` and `-S` |
-| `--version` | Print the version |
-
-Files of the same package are processed in command-line order. Every mode except `--check` requires a main package with a main function.
-
-</details>
-
-```sh
-# List the primes below 100 with a sieve
-$ gocaml -O2 -o /tmp/sieve examples/sieve.go
-$ /tmp/sieve
-2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71 73 79 83 89 97
-primes: 25
-
-# Stop at each stage
-$ gocaml --check examples/sieve.go
-$ gocaml --emit-llvm -o - examples/sieve.go
-$ gocaml -S -o /tmp/sieve.s examples/sieve.go
-$ gocaml -c -o /tmp/sieve.o examples/sieve.go
-$ clang /tmp/sieve.o runtime/runtime.c -o /tmp/from-object
-```
-
-For compiling a dependency from source, see [compiling the original unicode/utf16](docs/stdlib/README.md).
+> Keep `_stdlib` next to the compiler when moving a local build. Set `GOCAML_STDLIB` to override that location. The SDK must match the compiler's operating system.
 
 ## 🧪 Testing
 
@@ -321,7 +328,7 @@ For compiling a dependency from source, see [compiling the original unicode/utf1
 | `make test-stdlib` | Standard library SDK, bridge, API, and official examples |
 | `make bench` | Compile-time and run-time benchmarks |
 
-Tests use Go 1.22.12 as the reference and compare stdout, stderr, and exit status at both optimization levels. See [ci.yml](.github/workflows/ci.yml) for CI, and [Testing](docs/verification/TESTING.md) and [Standard library differential tests](docs/stdlib/TESTING.md) for every suite and upstream project.
+Linux tests require Python 3.10+ and benchmarks also require `time`. Tests use Go 1.22.12 as the reference and compare stdout, stderr, and exit status at both optimization levels. See [ci.yml](.github/workflows/ci.yml) for CI, and [Testing](docs/verification/TESTING.md) and [Standard library differential tests](docs/stdlib/TESTING.md) for every suite and upstream project.
 
 ## 📁 Repository layout
 
@@ -331,7 +338,7 @@ Tests use Go 1.22.12 as the reference and compare stdout, stderr, and exit statu
 ```text
 gocaml/
 ├── bin/              Command-line interface and runtime embedding
-├── lib/              Compiler: lexer, parser, sema, IR, erase, verify, LLVM emission, packages, stdlib bridge
+├── lib/              Compiler front end, IR, LLVM emission, packages, and standard library bridge
 ├── runtime/          C runtime
 ├── scripts/          Build and installation scripts
 ├── stdlib/           Standard library SDK generator and bridge
@@ -362,7 +369,7 @@ The documents under `docs/` are written in Traditional Chinese.
 
 Read the [project guidelines](AGENTS.md) before submitting changes. Every claimed behavior needs a reproducible test. Run `.\build.cmd test-full` on Windows and `make test`, `make test-install`, and `make test-stdlib` on Linux.
 
-When reporting a bug, include:
+A bug report should include the following details.
 
 - A minimal Go source file
 - The full command and optimization level
@@ -373,7 +380,7 @@ When reporting a bug, include:
 
 gocaml is released under the [MIT License](LICENSE).
 
-`_stdlib/` is built from the Go 1.22.12 standard library; Go source code is covered by its [BSD license](https://github.com/golang/go/blob/go1.22.12/LICENSE).
+`_stdlib/` is built from the Go 1.22.12 standard library. Its source is covered by the [Go BSD license](https://github.com/golang/go/blob/go1.22.12/LICENSE).
 
 ---
 
