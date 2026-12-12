@@ -123,6 +123,40 @@ def slices():
     yield "var v []int; _=v[0]; v[0]++"
 
 
+def structs():
+    setup = ("type P struct{X,Y int; OK bool}; type Q struct{X int; Y int; OK bool}; "
+             "type Alias = P; type R struct{OK bool; X,Y int}; "
+             "var p P; var q Q; var a Alias; var r R; var t struct{X,Y int; OK bool}; "
+             "_,_,_,_,_=p,q,a,r,t; ")
+    vals = ("p", "q", "a", "r", "t", "P{}", "Q{}", "Alias{X:1}", "R{}",
+            "struct{X,Y int;OK bool}{}", "P{1,2,true}", "P{X:1, Y:2, OK:true}")
+    for dst, x in product(("p", "q", "a", "r", "t"), vals):
+        yield setup + f"{dst} = {x}"
+        yield setup + f"_ = {dst} == {x}"
+        yield setup + f"switch {dst} {{case {x}:}}"
+    for ty, x in product(("P", "Q", "Alias", "R", "struct{X,Y int;OK bool}"), vals):
+        yield setup + f"_ = {ty}({x})"
+    for x, fld in product(vals, ("X", "OK", "Missing", "_")):
+        yield setup + f"_ = {x}.{fld}"
+        yield setup + f"{x}.{fld} = 1"
+        yield setup + f"{x}.{fld}++"
+    for entry in ("X:1", "Y:3,OK:true", "OK:1", "X:true", "X:0,X:1", "Z:0", "1",
+                  "1,2", "1,2,3,4", "1,2,false", "1, Y:2", "X:1,2", "p.X:1", "0:2"):
+        yield setup + f"_ = P{{{entry}}}"
+    yield setup + "p.X,p.Y = p.Y,p.X"
+    yield setup + "p.X,p = p.Y,p"
+    yield setup + "p.X += p.Y"
+    yield setup + "p.X,p.Y = pair()"
+    yield setup + "p.X = len(s)"
+    yield "type X struct{a,b int; a int}"
+    yield "type X struct{_ int; _ bool}; _=X{1,true}"
+    yield "type X struct{_ int}; _=X{_:1}"
+    yield "type X struct{A int}; _ = X{A:1}.A"
+    yield "type X struct{A int}; _ = X{A:1}.a"
+    yield "type X struct{}; _ = X{} == struct{}{}"
+    yield "type X struct{p X}"
+
+
 def run(command, source):
     result = subprocess.run(command, cwd=ROOT, input=source, check=True,
                             stdout=subprocess.PIPE, timeout=120, encoding="utf-8")
@@ -158,4 +192,4 @@ def compare(cases):
 
 if __name__ == "__main__":
     subprocess.run(["go", "version"], check=True)
-    compare([*scalars(), *arrays(), *named(), *slices()])
+    compare([*scalars(), *arrays(), *named(), *slices(), *structs()])

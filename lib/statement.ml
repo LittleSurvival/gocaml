@@ -25,6 +25,10 @@ let declare c (b:Ast.binding) =
 
 let destination ?(read=false) c e =
   match (strip e).it with
+  | Selector (base,id) ->
+      let v = Option.get (target ~read:true c base) in
+      let i,ty = field id v.ty in
+      Some (I.FieldSlot(v,i),ty)
   | Index (base,index) ->
       let indexed = T.index e.at (expression c base) (expression c index) in
       (match indexed.form with
@@ -67,6 +71,10 @@ let update c e op rhs =
   | I.Slot v,ty ->
       let value = T.binary e.at op (Term.runtime (load v)) rhs in
       I.Set([Some v],I.Values [T.assign e.at ty value])
+  | (I.FieldSlot(v,i) as dst),ty ->
+      let lhs = T.runtime {I.ty;op=I.Field(load v,i)} in
+      let result = T.binary e.at op lhs rhs in
+      I.Assign([Some dst],I.Values [T.assign e.at ty result])
   | I.Element(v,index),ty ->
       I.Update(v,index,op,operand (load v) index ty)
   | I.SliceElement(x,index),ty -> I.SliceUpdate(x,index,op,operand x index ty)

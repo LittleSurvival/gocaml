@@ -1,4 +1,6 @@
+abi/f_ret_z_not.go
 abi/many_int_input.go
+abi/reg_not_ssa.go
 const8.go
 dwarf/linedirectives.go
 fixedbugs/bug000.go
@@ -50,7 +52,9 @@ fixedbugs/issue12133.go
 fixedbugs/issue12226.go
 fixedbugs/issue12411.go
 fixedbugs/issue15039.go
+fixedbugs/issue15042.go
 fixedbugs/issue18808.go
+fixedbugs/issue18994.go
 fixedbugs/issue20811.go
 fixedbugs/issue21808.go
 fixedbugs/issue23536.go
@@ -77,6 +81,9 @@ fixedbugs/issue64715.go
 fixedbugs/issue66066b.go
 fixedbugs/issue66575.go
 fixedbugs/issue8325.go
+fixedbugs/issue8947.go
+fixedbugs/issue8961.go
+fixedbugs/issue9006.go
 fixedbugs/issue9604.go
 func7.go
 func8.go

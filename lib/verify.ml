@@ -15,10 +15,20 @@ let element = function SliceTy _ as t -> slice t | t -> snd (array t)
 let copyable dst src =
   let t = slice dst in
   if src=String then t=Uint8 else t=slice src
+let field_type ?(blank=false) ty i =
+  match ty with
+  | Struct fields when i>=0 && i<List.length fields ->
+      let id,t = List.nth fields i in
+      require "blank field access" (blank || id<>"_"); t
+  | _ -> failwith "invalid IR: struct field"
 let check (p:program) =
   let validate ty =
     require "defined type after erasure" (ty=representation ty);
-    match ty with Array _ | SliceTy _ -> ignore (element ty) | _ -> () in
+    match ty with
+    | Array _ | SliceTy _ -> ignore (element ty)
+    | Struct fields -> List.iter (fun (_,t) ->
+        require "field type" (integer t || t=String || t=Bool)) fields
+    | _ -> () in
   let funcs = Hashtbl.create 64 and ids = Hashtbl.create 128 in
   let register global v =
     require "storage class" (v.global = global);
@@ -46,6 +56,7 @@ let check (p:program) =
        | Const (Boolean _) -> require "boolean literal" (e.ty=Bool)
        | Const (Bytes _) -> require "string literal" (e.ty=String)
        | Load v -> var v; require "load" (v.ty=e.ty)
+       | Field (x,i) -> require "field read" (e.ty=field_type (expr x) i)
        | Nil -> ignore (slice e.ty)
        | Make (n,m) -> ignore (slice e.ty); int n; Option.iter int m
        | Cap x -> ignore (slice (expr x)); require "capacity" (e.ty=Int)
@@ -61,10 +72,14 @@ let check (p:program) =
            same x; require "append slice" (copyable e.ty (expr y))
        | Copy (x,y) -> require "copy" (e.ty=Int && copyable (expr x) (expr y))
        | Literal items ->
-           let n,t = match e.ty with SliceTy t -> 4096,t | ty -> array ty in
+           let expected i = match e.ty with
+             | Struct _ as t -> field_type ~blank:true t i
+             | ty ->
+                 let n,t = match ty with SliceTy t -> 4096,t | _ -> array ty in
+                 require "literal index" (i>=0 && i<n); t in
            let seen = Hashtbl.create 8 in
            List.iter (fun (index,value) ->
-             require "element" (index>=0 && index<n && expr value=t && not (Hashtbl.mem seen index));
+             require "element" (expr value=expected index && not (Hashtbl.mem seen index));
              Hashtbl.add seen index ()) items
        | Unary (op,x) ->
            same x;
@@ -131,6 +146,7 @@ let check (p:program) =
           List.iter2 (fun dst ty -> match dst with
             | None -> ()
             | Some (Slot v) -> var v; require "assign" (ty=v.ty)
+            | Some (FieldSlot (v,i)) -> var v; require "field store" (ty=field_type v.ty i)
             | Some (SliceElement (x,i)) -> require "slice element store" (check_slice x i=ty)
             | Some (Element (v,i)) -> require "element store" (check_element v i=ty)) targets ts
       | Update (v,i,op,y) -> update (check_element v i) op y

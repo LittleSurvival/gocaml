@@ -54,6 +54,27 @@ def mutate(data, rng):
     return (data[:start] + rng.choice(alternatives) + data[end:])[:8192]
 
 
+def substitute(data, rng):
+    """Bias some trials toward syntactically intact expressions."""
+    choices = [
+        (rb"\b[0-9]+\b", [b"0", b"1", b"31", b"64", b"255", b"256", b"9223372036854775808"]),
+        (rb"\b(?:true|false)\b", [b"true", b"false"]),
+        (rb"\b(?:int|uint|byte|rune|u?int(?:8|16|32|64))\b", [b"int", b"int8", b"uint16", b"byte", b"int64"]),
+        (rb"==|!=|<=|>=", [b"==", b"!=", b"<=", b">="]),
+        (rb"&&|\|\|", [b"&&", b"||"]),
+        (rb"<<|>>", [b"<<", b">>"]),
+        (rb"\b(?:len|cap)\b", [b"len", b"cap"]),
+    ]
+    rng.shuffle(choices)
+    for pattern, replacements in choices:
+        matches = list(re.finditer(pattern, data))
+        if matches:
+            token = rng.choice(matches)
+            replacement = rng.choice([r for r in replacements if r != token.group()])
+            return data[:token.start()] + replacement + data[token.end():]
+    return mutate(data, rng)
+
+
 def test(compiler, data, work, coverage):
     path = work / "mutation.go"
     ir = work / "mutation.ll"
@@ -85,21 +106,30 @@ def main():
     parser.add_argument("--compiler", type=Path, required=True, help="OCaml -afl-instrument native binary")
     parser.add_argument("--trials", type=int, default=128)
     parser.add_argument("--seed", type=int, default=1729)
+    parser.add_argument("--deep", action="store_true", help="add aggregate fixtures and token substitution")
     args = parser.parse_args()
     compiler = args.compiler.resolve()
     if args.trials < 1 or not os.access(compiler, os.X_OK):
         parser.error("need a positive trial count and an executable compiler")
 
     rng = random.Random(args.seed)
+    suites = ["core", "semantic", "challenge"]
+    if args.deep:
+        suites.extend(["named", "range", "slices", "structs"])
     seeds = [next(iter(case.sources.values()))
-             for suite in ("core", "semantic", "challenge")
+             for suite in suites
              for case in examples(suite) if len(case.sources) == 1]
-    corpus = []
+    corpus, emitted = [], []
     seen = accepted = 0
     with TemporaryDirectory(prefix="gocaml-mutate-") as td, coverage_map() as coverage:
         for i in range(len(seeds) + args.trials):
             seed = i < len(seeds)
-            data = seeds[i] if seed else mutate(rng.choice(corpus), rng)
+            if seed:
+                data = seeds[i]
+            elif args.deep and emitted and (i - len(seeds)) % 5 == 0:
+                data = substitute(rng.choice(emitted), rng)
+            else:
+                data = mutate(rng.choice(corpus), rng)
             try:
                 hits, ok = test(compiler, data, Path(td), coverage)
             except (RuntimeError, TimeoutError, OverflowError) as failure:
@@ -112,6 +142,8 @@ def main():
                 parser.error("no coverage recorded, rebuild with ocamlopt -afl-instrument")
             if hits & ~seen:
                 corpus.append(data)
+                if ok:
+                    emitted.append(data)
                 seen |= hits
             if not seed:
                 accepted += ok

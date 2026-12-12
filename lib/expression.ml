@@ -41,6 +41,16 @@ let lookup c at name =
       | "iota",Some n -> T.num (Z.of_int n)
       | _ -> error at "undefined or unsupported name %s" name
 
+let field id ty =
+  if id.it="_" then error id.at "cannot select blank field";
+  match I.underlying ty with
+  | I.Struct fields ->
+      let rec find i = function
+        | [] -> error id.at "unknown field %s" id.it
+        | (name,t)::rest -> if id.it=name then i,t else find (i+1) rest in
+      find 0 fields
+  | _ -> error id.at "cannot select field %s from %s" id.it (T.name ty)
+
 let rec expression c e =
   let at = e.at in
   match e.it with
@@ -48,6 +58,7 @@ let rec expression c e =
   | Rune n -> T.raw I.Int32 (I.Number (Z.of_int n))
   | String s -> T.raw I.String (I.Bytes s)
   | Name name -> lookup c at name
+  | StructLit (typ,items) -> record_literal c at (declared_type c typ) items
   | TypeExpr _ -> error at "a type is not a value"
   | Spread _ -> error at "invalid use of ... outside variadic argument"
   | SliceLit (typ,items) -> literal ~slice:true c at None (declared_type c typ) items
@@ -59,6 +70,7 @@ let rec expression c e =
       (match I.underlying ty with
        | I.Array(n,t) -> T.convert at ty (literal c at (Some n) t items)
        | I.SliceTy t -> T.convert at ty (literal ~slice:true c at None t items)
+       | I.Struct _ -> record_literal c at ty items
        | _ -> error at "invalid composite literal type")
   | Paren e -> expression c e
   | Unary (op,x) -> T.unary at op (expression c x)
@@ -70,7 +82,10 @@ let rec expression c e =
       (Option.map (expression c) lo) (Option.map (expression c) hi) None
   | FullSlice (s,lo,hi,m) -> T.slice at (expression c s)
       (Option.map (expression c) lo) (Some (expression c hi)) (Some (expression c m))
-  | Selector _ -> error at "selector only supported for fmt calls"
+  | Selector (base,id) ->
+      let x = T.default at (expression c base) in
+      let i,ty = field id x.ty in
+      T.runtime {I.ty;op=I.Field(x,i)}
   | Call (f,args) -> single at (call c f args)
 
 and dimension c e =
@@ -82,17 +97,46 @@ and dimension c e =
 
 and declared_type c = function
   | Named id -> named_type c id
+  | Struct (_,groups) ->
+      let used = Hashtbl.create 8 in
+      let fields = List.concat_map (fun (names,typ) ->
+        let ty = declared_type c typ in
+        List.map (fun id ->
+          if not (I.integer ty || List.mem (I.underlying ty) [I.Bool;I.String]) then
+            error id.at "unsupported field type %s" (T.name ty);
+          if id.it<>"_" && Hashtbl.mem used id.it then error id.at "duplicate field %s" id.it;
+          Hashtbl.replace used id.it ();
+          id.it,ty) names) groups in
+      I.Struct fields
   | SliceType elem ->
       let t = declared_type c elem in
       if not (I.integer t || I.underlying t=I.Bool) then (
         let rec location = function
-          | Named id -> id.at | Array (size,_) -> size.at | SliceType t -> location t in
+          | Named id -> id.at | Array (size,_) -> size.at | SliceType t -> location t
+          | Struct(at,_) -> at in
         error (location elem) "unsupported slice element type");
       I.SliceTy t
   | Array (size,elem) ->
       let ty = declared_type c elem in
       if not (I.integer ty || I.underlying ty=I.Bool) then error size.at "unsupported array element type";
       I.Array(dimension c size,ty)
+
+and record_literal c at ty items =
+  let fields = match I.underlying ty with
+    | I.Struct fields -> Array.of_list fields
+    | _ -> error at "expected a struct type" in
+  let keyed = match items with (Some _,_)::_ -> true | _ -> false in
+  if not keyed && items<>[] then arity at (Array.length fields) (List.length items);
+  let used = Hashtbl.create 8 in
+  let item i (key,value) =
+    let pos,t = match key,keyed with
+      | Some id,true -> field (identifier id) ty
+      | None,false -> i,snd fields.(i)
+      | _ -> error value.at "cannot mix keyed and positional fields" in
+    if Hashtbl.mem used pos then error value.at "duplicate field initializer";
+    Hashtbl.add used pos ();
+    pos,T.assign value.at t (expression c value) in
+  T.runtime {I.ty;op=I.Literal (List.mapi item items)}
 
 and literal ?(slice=false) c at size elem items =
   if not (I.integer elem || I.underlying elem=I.Bool) then error at "unsupported array element type";
@@ -174,8 +218,9 @@ and call c fn args =
   let print p =
     let g = group c args in
     if (p=I.Print || p=I.Println) &&
-       List.exists (fun t -> match I.underlying t with I.Array _|I.SliceTy _ -> true | _ -> false) (kinds g)
-    then error at "builtin print with array or slice argument is unsupported";
+       List.exists (fun t -> match I.underlying t with
+         | I.Array _ | I.SliceTy _ | I.Struct _ -> true | _ -> false) (kinds g)
+    then error at "builtin print with aggregate argument is unsupported";
     Effect (I.Output(p,unpack c at (kinds g) g)) in
   match (strip fn).it with
   | TypeExpr t -> Conversion (T.convert at (declared_type c t) (one ()))
@@ -225,7 +270,7 @@ and call c fn args =
            | "panic" ->
                let x = T.default at (one ()) in
                (match I.underlying x.ty with
-                | I.Array _ | I.SliceTy _ -> error at "panic with array or slice argument is unsupported"
+                | I.Array _ | I.SliceTy _ | I.Struct _ -> error at "panic with aggregate argument is unsupported"
                 | _ -> ());
                let name = match x.ty with
                  | I.Defined(_,name,_) -> Some ("main." ^ name)

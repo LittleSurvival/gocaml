@@ -47,6 +47,8 @@ let rec llvm_type = function
   | UntypedNil | Defined _ -> invalid_arg "unresolved type reached LLVM lowering"
   | SliceTy (Defined _ | UntypedNil) -> invalid_arg "unresolved slice element type"
   | SliceTy _ -> "%slice"
+  | Struct fields ->
+      "{ " ^ String.concat ", " (List.map (fun (_,t) -> llvm_type t) fields) ^ " }"
   | Array (n, elem) -> sprintf "[%d x %s]" n (llvm_type elem)
   | Bool -> "i1"
   | String -> "%str"
@@ -129,10 +131,28 @@ let make_string b ptr len =
 (* Every computed string or slice owns one reference. A read duplicates ownership.
    Calls transfer arguments to parameter slots. Stores and returns move
    references, and all other consumers release them after use. *)
-let managed = function String | SliceTy _ -> true | _ -> false
-let owner b ty value = temp b "extractvalue %s %s, 0" (llvm_type ty) value
-let release b (ty, value) =
-  if managed ty then instr b "call void @gc_release(ptr %s)" (owner b ty value)
+let rec managed = function
+  | String | SliceTy _ -> true
+  | Struct fields -> List.exists (fun (_, ty) -> managed ty) fields
+  | _ -> false
+
+let field b ty value index =
+  temp b "extractvalue %s %s, %d" (llvm_type ty) value index
+let field_address b ty ptr index =
+  temp b "getelementptr %s, ptr %s, i32 0, i32 %d" (llvm_type ty) ptr index
+let owner b ty value = field b ty value 0
+
+let rec ownership b action ty value = match ty with
+  | String | SliceTy _ ->
+      instr b "call void @gc_%s(ptr %s)" action (owner b ty value)
+  | Struct fields ->
+      List.iteri (fun index (_,t) ->
+        if managed t then ownership b action t (field b ty value index)
+      ) fields
+  | _ -> ()
+
+let retain b ty value = ownership b "retain" ty value
+let release b (ty, value) = ownership b "release" ty value
 
 let load b (v : var) = temp b "load %s, ptr %s" (llvm_type v.ty) (slot v)
 
@@ -299,6 +319,35 @@ let compare_arrays b op ty lhs rhs =
   start b join;
   temp b "phi i1 [ %b, %%%s ], [ %b, %%%s ]" (op = "==") equal (op = "!=") different
 
+(* Compare fields in declaration order and ignore blank fields and padding.
+   Both aggregate operands stay alive until their last borrowed read. *)
+let compare_structs b op ty fields lhs rhs =
+  let different = fresh b "different" and equal = fresh b "equal" in
+  let join = fresh b "compared" in
+  List.iteri (fun index (name,t) ->
+    if name <> "_" then (
+      let x = field b ty lhs index and y = field b ty rhs index in
+      let same = if t = String then (
+        let cmp = temp b "call i32 @gc_compare(ptr %s, i64 %s, ptr %s, i64 %s)"
+          (data b x) (length b x) (data b y) (length b y) in
+        temp b "icmp eq i32 %s, 0" cmp)
+      else temp b "icmp eq %s %s, %s" (llvm_type t) x y in
+      let next = fresh b "next_field" in
+      branch b same next different;
+      start b next)
+  ) fields;
+  jump b equal;
+  start b different;
+  jump b join;
+  start b equal;
+  jump b join;
+  start b join;
+  let result = temp b "phi i1 [ %b, %%%s ], [ %b, %%%s ]"
+    (op = "==") equal (op = "!=") different in
+  release b (ty,lhs);
+  release b (ty,rhs);
+  result
+
 let assign b destinations vs =
   List.iter2 (fun target ((_, value) as v) ->
     match target with
@@ -355,6 +404,26 @@ let rec expression b expr =
       let len = fst (evaluate_index b len) in
       let cap = match cap with None -> len | Some e -> fst (evaluate_index b e) in
       make_slice b expr.ty len cap
+  | Field (x,index) ->
+      let value = expression b x in
+      let result = field b x.ty value index in
+      retain b expr.ty result;
+      release b (x.ty,value);
+      result
+  | Literal elements when (match expr.ty with Struct _ -> true | _ -> false) ->
+      let fields = match expr.ty with Struct fields -> Array.of_list fields | _ -> assert false in
+      if elements = [] then "zeroinitializer" else (
+        (* All live fields move into the loaded aggregate. This scratch slot
+           owns no extra reference and is reset before every use. *)
+        let ptr = spill b expr.ty "zeroinitializer" in
+        List.iter (fun (index,e) ->
+          let member = expression b e in
+          if fst fields.(index) = "_" then release b (e.ty,member)
+          else (
+            let addr = field_address b expr.ty ptr index in
+            instr b "store %s %s, ptr %s" (llvm_type e.ty) member addr)
+        ) elements;
+        temp b "load %s, ptr %s" (llvm_type expr.ty) ptr)
   | Literal elements when (match expr.ty with SliceTy _ -> true | _ -> false) ->
       let count = List.fold_left (fun n (i,_) -> max n (i+1)) 0 elements in
       let len = string_of_int count in
@@ -434,7 +503,7 @@ let rec expression b expr =
         temp b "load %s, ptr %s" (llvm_type expr.ty) base)
   | Load v ->
       let value = load b v in
-      if managed v.ty then instr b "call void @gc_retain(ptr %s)" (owner b v.ty value);
+      retain b v.ty value;
       value
   | Unary (op, x) ->
       let operand = expression b x in
@@ -459,6 +528,7 @@ let rec expression b expr =
       let rhs = expression b y in
       (match x.ty with
        | Array _ -> compare_arrays b op x.ty lhs rhs
+       | Struct fields -> compare_structs b op x.ty fields lhs rhs
        | SliceTy _ ->
            let p = owner b x.ty lhs and q = owner b y.ty rhs in
            let result = temp b "icmp %s ptr %s, %s" (predicate false op) p q in
@@ -579,6 +649,13 @@ let output b printer args =
   let char c = instr b "call void @gc_print_char(i32 %d, i32 %d)" stream (Char.code c) in
   let rec print_value ty value =
     match ty with
+    | Struct fields ->
+        char '{';
+        List.iteri (fun i (_,member_ty) ->
+          if i > 0 then char ' ';
+          (* print_value consumes each owned field separately. *)
+          print_value member_ty (field b ty value i)) fields;
+        char '}'
     | Array _ | SliceTy _ ->
         let elem, count, read = match ty with
           | Array (n,elem) ->
@@ -647,6 +724,11 @@ let rec statements b slots targets stmts =
         let prepare = function
           | None -> release b
           | Some (Slot v) -> fun (_, value) -> drop_slot b v; store b v value
+          | Some (FieldSlot (v,index)) ->
+              fun ((t,_) as value) ->
+                let addr = field_address b v.ty (slot v) index in
+                if managed t then release b (t,temp b "load %s, ptr %s" (llvm_type t) addr);
+                instr b "store %s, ptr %s" (typed value) addr
           | Some (SliceElement (x,index)) ->
               let slice = expression b x in
               let i = evaluate_index b index in

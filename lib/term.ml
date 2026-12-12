@@ -3,7 +3,7 @@
 open Ir
 open Diagnostic
 
-type form = Known of value | Runtime of expr | Deferred of (typ -> expr)
+type form = Known of value | Runtime of expr | Deferred of (typ -> expr) * typ Lazy.t
 type t = { kind : typ; untyped : bool; form : form }
 
 let types = [
@@ -16,6 +16,7 @@ let rec name = function
   | Defined (_,id,_) -> id
   | UntypedNil -> "untyped nil"
   | SliceTy t -> "[]" ^ name t
+  | Struct _ -> "struct"
   | Array (n,t) -> Printf.sprintf "[%d]%s" n (name t)
   | ty -> fst (List.find (fun (_,t) -> t = ty) types)
 let plain ty v = { ty; op = Const v }
@@ -23,7 +24,7 @@ let zero ty = match underlying ty with
   | SliceTy _ -> {ty; op=Nil}
   | String -> plain ty (Bytes "")
   | Bool -> plain ty (Boolean false)
-  | Array _ -> {ty; op=Literal []}
+  | Array _ | Struct _ -> {ty; op=Literal []}
   | _ -> plain ty (Number Z.zero)
 let runtime (e:expr) = { kind=e.ty; untyped=false; form=Runtime e }
 let raw kind v = { kind; untyped=true; form=Known v }
@@ -51,7 +52,9 @@ let element_type at ty = match underlying ty with
 
 let assignable a b =
   a=b || (underlying a=underlying b &&
-           match a,b with (Array _|SliceTy _),_ | _,(Array _|SliceTy _) -> true | _ -> false)
+           match a,b with
+           | (Array _|SliceTy _|Struct _),_ | _,(Array _|SliceTy _|Struct _) -> true
+           | _ -> false)
 
 let compatible ty t =
   assignable ty t.kind || (t.kind=UntypedNil && slice_type ty) ||
@@ -64,7 +67,7 @@ let assign at ty t =
   match t.form with
   | Runtime e when e.ty=UntypedNil -> zero ty
   | Runtime e -> if e.ty=ty then e else {ty; op=Convert e}
-  | Deferred f -> f ty
+  | Deferred (f,_) -> f ty
   | Known v -> check at ty false v; plain ty v
 let default at t = assign at t.kind t
 let text_conversion src dest =
@@ -94,8 +97,19 @@ let convert at ty t =
     | _ -> runtime {ty; op=Convert (default at t)}
   else error at "cannot convert %s to %s" (name t.kind) (name ty)
 
-let delayed kind untyped f =
-  if untyped then {kind; untyped; form=Deferred f} else runtime (f kind)
+(* Shift counts have their own context. When the count is itself a shift,
+   forcing its default int type can turn bit 63 into a negative count.
+   Match Go 1.22 cmd/compile/internal/noder.idealType for remaining
+   untyped operands, without influencing normal contextual conversions. *)
+let count_kind t =
+  match t.form with
+  | Deferred (_,k) -> Lazy.force k
+  | Known (Number n) when t.untyped && t.kind=Int && Z.sign n>=0 -> Uint
+  | _ -> t.kind
+
+let delayed ?count kind untyped f =
+  let count = Option.value count ~default:(lazy kind) in
+  if untyped then {kind; untyped; form=Deferred(f,count)} else runtime (f kind)
 
 let unary at op x =
   if (op = "!" && underlying x.kind <> Bool) ||
@@ -109,20 +123,21 @@ let unary at op x =
         | _ -> Z.logxor n (Z.pred (Z.shift_left Z.one (width x.kind))) in
       constant at x.kind x.untyped (Number value)
   | Known (Boolean b) -> constant at x.kind x.untyped (Boolean (not b))
-  | _ -> delayed x.kind x.untyped (fun ty -> {ty; op=Unary(op,assign at ty x)})
+  | _ -> delayed ~count:(lazy (count_kind x)) x.kind x.untyped
+           (fun ty -> {ty; op=Unary(op,assign at ty x)})
 
 let shift at op a b =
   if not (integer a.kind && integer b.kind) then error at "shift requires integer operands";
   (match b.form with
    | Known (Number n) when Z.sign n < 0 -> error at "negative shift count"
    | _ -> ());
-  let count = assign at (if b.untyped && is_constant b then Uint else b.kind) b in
+  let count = assign at (if b.untyped && is_constant b then Uint else count_kind b) b in
   match a.form, count.op with
   | Known (Number x), Const (Number n) ->
       if Z.gt n (Z.of_int 1074) then error at "constant shift count too large";
       let f = if op = "<<" then Z.shift_left else Z.shift_right in
       constant at a.kind a.untyped (Number (f x (Z.to_int n)))
-  | _ -> delayed a.kind a.untyped (fun ty ->
+  | _ -> delayed ~count:(lazy (count_kind a)) a.kind a.untyped (fun ty ->
       {ty; op=Binary(op,assign at ty a,count)})
 
 let comparison = function "=="|"!="|"<"|"<="|">"|">=" -> true | _ -> false
@@ -164,7 +179,7 @@ let binary at op a b =
     let valid = match underlying kind with
       | UntypedNil -> false
       | SliceTy _ -> (op="==" || op="!=") && (a.kind=UntypedNil || b.kind=UntypedNil)
-      | Array _ -> op="==" || op="!="
+      | Array _ | Struct _ -> op="==" || op="!="
       | Bool -> List.mem op ["&&";"||";"==";"!="]
       | String -> comparison op || List.mem op ["+";"min";"max"]
       | _ -> comparison op || List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^";"min";"max"] in
@@ -182,7 +197,13 @@ let binary at op a b =
          | _ -> ());
         constant at (if cmp then Bool else kind) (untyped || cmp) (eval op x y)
     | _ ->
-        delayed (if cmp then Bool else kind) (untyped || cmp) (fun ty ->
+        let count = lazy (
+          if cmp then Bool else if kind=Int32 then Int32 else
+          let left = count_kind a and right = count_kind b in
+          if left<>right then error at "mismatched shift count types %s and %s"
+            (name left) (name right);
+          left) in
+        delayed ~count (if cmp then Bool else kind) (untyped || cmp) (fun ty ->
           let arg = if cmp then kind else ty in
           {ty; op=Binary(op,assign at arg a,assign at arg b)}))
 
@@ -196,7 +217,7 @@ let rec contains_call x =
       List.exists (Option.fold ~none:false ~some:contains_call) [lo;hi;m]
   | Binary (("min"|"max"),_,_) | Unary (("min"|"max"),_) -> true
   | Literal elements -> List.exists (fun (_,e) -> contains_call e) elements
-  | Unary (_,a) | Convert a -> contains_call a
+  | Unary (_,a) | Convert a | Field (a,_) -> contains_call a
   | Index (a,b) | Decode (a,b) | DecodeWidth (a,b) | Binary (_,a,b) ->
       contains_call a || contains_call b
   | Slice (s,lo,hi) -> contains_call s || Option.fold ~none:false ~some:contains_call lo ||

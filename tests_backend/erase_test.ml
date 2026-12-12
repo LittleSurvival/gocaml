@@ -44,6 +44,13 @@ let reject p =
   | exception Invalid_argument _ -> ()
   | _ -> failwith "LLVM accepted a program with unerased named types"
 
+let invalid_ir x =
+  let main = {name="main"; params=[]; results=[]; locals=[];
+              body=[Set ([None],Values [x])]} in
+  match Verify.check {globals=[];funcs=[main]} with
+  | exception Failure msg when String.starts_with ~prefix:"invalid IR:" msg -> ()
+  | _ -> failwith "accepted invalid machine operation"
+
 let compile body =
   let source = Printf.sprintf {|package main
 type X int
@@ -59,6 +66,9 @@ func main() { %s }
 let () =
   assert (underlying row = Array (3,word));
   assert (representation row = Array (3,Int16));
+  assert (representation (Struct ["x",word; "s",more_text]) =
+          Struct ["x",Int16; "s",String]);
+  assert (representation (Defined (5,"List",SliceTy word)) = SliceTy Int16);
   assert (integer word && signed word && width word = 16);
   assert (not (integer row || integer more_text));
   let p = example true in
@@ -72,6 +82,20 @@ let () =
   let main = {name="main"; params=[]; results=[]; locals=[];
               body=[Output (Println,[bare_expression])]} in
   reject {globals=[];funcs=[main]};
+  (* Dynamic element access and field offsets rely on the verifier to
+     reject malformed layouts before emitting any raw memory operations. *)
+  let byte = {ty=Uint8; op=Const (Number Z.one)} in
+  let record = {ty=Struct ["_",Uint8; "s",String]; op=Literal []} in
+  let bytes = {ty=SliceTy Uint8; op=Nil} in
+  let ints = {ty=SliceTy Int64; op=Nil} in
+  List.iter invalid_ir [
+    {ty=Uint8; op=Field (record,0)};
+    {ty=String; op=Field (record,2)};
+    {ty=Array (1,Uint8); op=Literal [1,byte]};
+    {ty=SliceTy Uint8; op=Literal [-1,byte]};
+    {ty=Int; op=Copy (bytes,ints)};
+    {ty=SliceTy Int64; op=AppendSlice (ints,bytes)};
+  ];
   (* These types have equal machine representations. Source checking has
      to finish before erasure or each invalid statement would appear valid. *)
   List.iter (fun body ->

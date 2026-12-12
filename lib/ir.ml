@@ -1,6 +1,7 @@
 type typ = Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr | Bool | String
   | Array of int * typ
   | SliceTy of typ
+  | Struct of (string * typ) list
   | UntypedNil
   | Defined of int * string * typ
 
@@ -9,6 +10,7 @@ let rec underlying = function Defined (_,_,ty) -> underlying ty | ty -> ty
 let rec representation ty = match underlying ty with
   | Array (n,elem) -> Array (n,representation elem)
   | SliceTy elem -> SliceTy (representation elem)
+  | Struct fields -> Struct (List.map (fun (name,t) -> name,representation t) fields)
   | UntypedNil -> invalid_arg "untyped nil reached type erasure"
   | t -> t
 
@@ -16,7 +18,7 @@ let width ty = match underlying ty with
   | Int8 | Uint8 -> 8 | Int16 | Uint16 -> 16 | Int32 | Uint32 -> 32
   | Int | Uint | Int64 | Uint64 | Uintptr -> 64
   | Defined _ -> assert false
-  | Bool | String | Array _ | SliceTy _ | UntypedNil -> invalid_arg "non-integer width"
+  | Bool | String | Array _ | SliceTy _ | Struct _ | UntypedNil -> invalid_arg "non-integer width"
 let signed ty = match underlying ty with Int | Int8 | Int16 | Int32 | Int64 -> true | _ -> false
 let integer ty = match underlying ty with
   | Int | Uint | Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64 | Uintptr -> true
@@ -35,12 +37,13 @@ and operation =
   | AppendSlice of expr * expr
   | Copy of expr * expr
   | Load of var
-  | Literal of (int * expr) list (* sparse array initializer in source order *)
+  | Literal of (int * expr) list (* sparse aggregate initializer in source order *)
   | Unary of string * expr
   | Binary of string * expr * expr
   | Convert of expr
   | Len of expr
   | Index of expr * expr
+  | Field of expr * int
   | Slice of expr * expr option * expr option (* byte bounds, upper exclusive *)
   | Decode of expr * expr (* UTF-8 rune at byte offset in string *)
   | DecodeWidth of expr * expr (* corresponding byte length, 1 on invalid UTF-8 *)
@@ -48,7 +51,11 @@ and operation =
   | Before of var list * string * expr list * expr (* bind multiple results before evaluating expression *)
 type rhs = Values of expr list | Multi of string * expr list * typ list
 type printer = Print | Println | FmtPrint | FmtPrintln
-type target = Slot of var | Element of var * expr | SliceElement of expr * expr
+type target =
+  | Slot of var
+  | Element of var * expr
+  | SliceElement of expr * expr
+  | FieldSlot of var * int
 type stmt =
   | SliceUpdate of expr * expr * string * expr
   | Clear of expr

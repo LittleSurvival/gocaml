@@ -10,15 +10,32 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / "upstream-cache"
+EULER = ("https://raw.githubusercontent.com/hermanschaaf/go-euler/"
+         "b817538360935373b9a23fa409690840368e1c1d/")
 TARGETS = {
-    "euler": ("48.go",
-              "https://raw.githubusercontent.com/hermanschaaf/go-euler/"
-              "b817538360935373b9a23fa409690840368e1c1d/48.go",
+    "euler": ("48.go", EULER + "48.go",
               "acef6d5ea7256cbe90d54cb432c27da4da731dca6e5d924f7f3729dc5795f605"),
+    "collatz": ("14.go", EULER + "14.go",
+                "c46f698eeedc2f7709c0389650bdaf88728973c5f5d66e643b25544d6d6d1be3"),
     "goawk": ("goawk-v1.28.0.zip",
               "https://proxy.golang.org/github.com/benhoyt/goawk/@v/v1.28.0.zip",
               "83d6d593f1c413a2a185b533503d6301aac83ee43d749afa22ef8d9fdbbe225c"),
 }
+
+
+def longest_chain(limit):
+    """Count steps until reaching an already computed smaller start."""
+    lengths = [0] * limit
+    best = 1
+    for start in range(2, limit):
+        value, steps = start, 0
+        while value >= start:
+            value = 3 * value + 1 if value & 1 else value // 2
+            steps += 1
+        lengths[start] = steps + lengths[value]
+        if lengths[start] > lengths[best]:
+            best = start
+    return best
 
 
 def fetch(name, offline):
@@ -65,7 +82,10 @@ def exercise(name, archive, compiler, work):
         source.write_bytes(archive.read_bytes())
         reference_input = source
         argv = []
-        answer = sum(pow(i, i, 10**10) for i in range(1, 1001)) % 10**10
+        if name == "collatz":
+            answer = longest_chain(1_000_000)
+        else:
+            answer = sum(pow(i, i, 10**10) for i in range(1, 1001)) % 10**10
         expected = Result(0, f"{answer}\n".encode(), b"")
 
     def test_go(args):

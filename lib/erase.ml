@@ -23,6 +23,7 @@ let rec expression e =
     | Binary (op,x,y) -> Binary (op,expression x,expression y)
     | Convert x -> Convert (expression x)
     | Len x -> Len (expression x)
+    | Field (x,n) -> Field (expression x,n)
     | Index (x,n) -> Index (expression x,expression n)
     | Slice (x,lo,hi) ->
         Slice (expression x, Option.map expression lo, Option.map expression hi)
@@ -42,6 +43,7 @@ let values = function
 
 let target = function
   | Slot v -> Slot (variable v)
+  | FieldSlot (v,index) -> FieldSlot (variable v,index)
   | SliceElement (x,index) -> SliceElement (expression x,expression index)
   | Element (v,index) -> Element (variable v,expression index)
 

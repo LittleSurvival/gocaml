@@ -79,6 +79,20 @@ let () =
   (match statements "switch f()\n{ case a(): break }" with
    | [{it=Switch (Some {it=Expr _;_},None,[Some [_],[{it=Break;_}]]);_}] -> ()
    | _ -> failwith "switch semicolon insertion");
+  let f = parse "package p\ntype P struct { x,y int\n enabled bool; _ byte }\nvar z = P{y:3,x:2}" in
+  (match f.aliases, f.globals with
+   | [_,false,Struct (_,[[_;_],Named _;[_],Named _;[_],Named _])],
+     [{values=[{it=NamedLit (_, [Some {it=Name "y";_},_; Some {it=Name "x";_},_]);_}];_}] -> ()
+   | _ -> failwith "grouped struct fields and keyed literals");
+  (match statements "x := struct{A,B int}{1,2}; x.A, x.B = x.B, x.A" with
+   | [{it=Assign (_,_,[{it=StructLit (Struct _, [None,_;None,_]);_}]);_};
+      {it=Assign ([{it=Selector (_,a);_};{it=Selector (_,b);_}],"=",[_;_]);_}]
+     when a.it="A" && b.it="B" -> ()
+   | _ -> failwith "anonymous struct literal and selectors");
+  let f = parse "package p\nfunc f(struct{},struct { X int }) struct{} { return struct{}{} }" in
+  (match f.funcs with
+   | [{params=[None,Struct (_,[]);None,Struct (_,[_])]; results=[None,Struct (_,[])];_}] -> ()
+   | _ -> failwith "anonymous struct signature");
   let f = parse "package p\nvar a []int\nfunc f(x,y []byte) []byte { return append(x,y...,) }" in
   (match f.globals,f.funcs with
    | [{annotation=Some (SliceType (Named {it="int";_}));_}],
@@ -111,6 +125,10 @@ let () =
       "for range 10 {}; for i := range n {}; for i,k = range s {}";
       "for {}; for ;; {}; for ; b; {}; for ok && ready() {}";
       "switch {}; switch true {}; switch ; {}; switch f(); {}";
+      "var p struct{x, y int; data []byte}; p.x++; p.y += 2";
+      "type A struct{ x int }; a := A{1}; if a == (A{1}) { a.x++ }";
+      "if struct {b bool}{true}.b { _ = struct{}{} }";
+      "p := struct{ A int }(v); return (struct{ A int })(p).A";
       "x := []byte(s); y := ([]byte)(s); copy(x,y); append(x,s...); clear(x)";
       "type S []int; s:=S{}; s = append(s,1,2); x:=make(S,5)";
       "a := [2]int(s); _ = [2]int{1,2}";
@@ -164,6 +182,11 @@ let () =
       "package p\nvar a = [1]int{1\n}"; "package p\nvar a = [1]int{0:}";
       "package p\nvar a = [2]int{,,}"; "package p\nvar a = [2]{}";
       "package p\nvar a = [2]int{1 2}"; "package p\nvar a = [2]int";
+      "package p\nfunc f(){var p struct{X int}; p.X := 1}";
+      "package p\ntype P struct{A}"; "package p\ntype P struct{*A}";
+      "package p\ntype P struct{X int \"name\"}"; "package p\ntype P struct{A,B}";
+      "package p\ntype P struct{X int, Y int}"; "package p\ntype P struct{A int B int}";
+      "package p\ntype P struct{;}"; "package p\nvar x = struct{}";
       "package p\ntype X"; "package p\ntype X ="; "package p\ntype (A=B B=int)";
       "package p\nfunc f(){if x == A{} {}}"; "package p\nfunc f(){for range A{} {}}";
       "package p\nvar x = s[]"; "package p\nvar x = s[a,b]";

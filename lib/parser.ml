@@ -147,6 +147,11 @@ and atom p =
         ) else if is p "(" || is p ")" || is p "," then
           TypeExpr (sequence_type at extent typ)
         else unexpected p "composite literal or type conversion"
+    | Symbol "struct" ->
+        let typ = struct_type p in
+        if is p "{" then StructLit (typ,elements p)
+        else if is p "(" || is p ")" || is p "," then TypeExpr typ
+        else unexpected p "struct literal or type conversion"
     | Symbol "func" -> error at "function literals are not supported"
     | _ -> unexpected p "expression"
   in
@@ -198,6 +203,27 @@ and sequence_type at extent elem =
   | Unsized -> SliceType elem
   | Fixed length -> Array (length,elem)
   | Inferred -> error at "inferred array length requires a literal"
+and struct_type p =
+  let at = here p in
+  need p "struct";
+  need p "{";
+  let rec fields acc =
+    if eat p "}" then Struct (at,List.rev acc)
+    else (
+      let field_at = here p in
+      if is p "*" then error field_at "embedded fields are not supported";
+      let names = nonempty_list p ident in
+      if is p "}" || is p ";" || is p "." then
+        error field_at "expected field type; embedded fields are not supported";
+      let typ = nested p parse_type in
+      (match p.token.it with
+       | StringLit _ -> error (here p) "struct tags are not supported"
+       | _ -> ());
+      if not (is p "}") then need p ";";
+      fields ((names,typ)::acc)
+    )
+  in
+  fields []
 and parse_type p =
   if eat p "(" then (
     let t = nested p parse_type in
@@ -207,12 +233,13 @@ and parse_type p =
     let at = here p in
     let extent,typ = sequence_head p in
     sequence_type at extent typ
-  ) else Named (ident p)
+  ) else if is p "struct" then struct_type p
+  else Named (ident p)
 
 let expressions p = nonempty_list p expression
 
 let starts_type p =
-  match p.token.it with Ident _ | Symbol ("(" | "[") -> true | _ -> false
+  match p.token.it with Ident _ | Symbol ("(" | "[" | "struct") -> true | _ -> false
 
 (* After the first bare identifier, a comma may separate parameter names
    or unnamed types. An explicitly named parameter resolves this for the
@@ -220,7 +247,7 @@ let starts_type p =
 let parameters p =
   let param p =
     if is p "..." then error (here p) "variadic parameters are not supported";
-    if is p "(" || is p "[" then None, Some (parse_type p)
+    if is p "(" || is p "[" || is p "struct" then None, Some (parse_type p)
     else
       let first = ident p in
       if starts_type p then Some first, Some (parse_type p)
@@ -241,6 +268,7 @@ let parameters p =
           | Named id -> id.at
           | Array (length,_) -> length.at
           | SliceType elem -> location elem
+          | Struct (at,_) -> at
         in
         error (location typ) "mixed named and unnamed parameters"
     | (Some id,None)::rest -> resolve None ((None,Named id)::acc) rest
