@@ -4,6 +4,7 @@ open Diagnostic
 
 type state = {
   lexer : Lexer.t;
+  signed_literals : bool;
   mutable token : Lexer.token;
   mutable depth : int;
   mutable named_literals : bool;
@@ -101,7 +102,7 @@ let literal_context = function
   | Array (_,elem) | SliceType elem -> Sequence elem
   | Map (_,key,value) -> Entries (key,value)
   | Struct _ -> Fields
-  | Named _ | Qualified _ -> Unresolved
+  | Named _ | Qualified _ | Pointer _ -> Unresolved
 
 type simple = Ordinary of stmt | RangeClause of expr list * string * expr
 
@@ -187,14 +188,16 @@ and binary minimum p =
     | _ -> left
   in
   loop (unary p)
-and unary p =
+and unary ?(negative=false) p =
   let at = here p in
   match p.token.it with
-  | Symbol (("+" | "-" | "!" | "^" | "&") as op) ->
+  | Symbol (("+" | "-" | "!" | "^" | "&" | "*") as op) ->
       bump p;
-      let arg = nested p unary in
+      let arg = nested p (unary ~negative:(op="-")) in
       {at;it=Unary (op,arg)}
-  | Symbol ("*" | "<-") -> error at "pointer and channel operations are not supported"
+  | Symbol "<-" -> error at "channel operations are not supported"
+  | Number n when p.signed_literals && not (Z.fits_int64 (if negative then Z.neg n else n)) ->
+      error at "integer literal outside the signed 64-bit range"
   | _ -> postfix p (atom p)
 and atom p =
   let at = here p in
@@ -330,7 +333,9 @@ and parse_type p =
     sequence_type at extent typ
   ) else if is p "struct" then struct_type p
   else if is p "map" then map_type p
-  else if is p "*" then error (here p) "pointer types are not supported"
+  else if is p "*" then (
+    let at = here p in bump p;
+    Pointer (at,nested p parse_type))
   else
     let first = ident p in
     if eat p "." then Qualified (first,ident p) else Named first
@@ -367,7 +372,7 @@ and parameters p =
           | Named id | Qualified (id,_) -> id.at
           | Array (length,_) -> length.at
           | SliceType elem -> location elem
-          | Struct (at,_) | Map (at,_,_) -> at
+          | Pointer (at,_) | Struct (at,_) | Map (at,_,_) -> at
         in
         error (location typ) "mixed named and unnamed parameters"
     | (Some id,None)::rest -> resolve None ((None,Named id)::acc) rest
@@ -560,6 +565,7 @@ let function_decl p =
     else
       let at = here p in
       match parameters p with
+      | [_,Pointer (at,_)] -> error at "pointer receivers are not supported"
       | [param] -> Some param
       | _ -> error at "method requires exactly one receiver"
   in
@@ -621,10 +627,12 @@ let parse_file p =
 
 (* Partial trees are never exposed. The CLI can report all diagnostics while
    single-error callers retain the exception-based interface. *)
-let parse_all file source =
+(* Mini Go limits integer literals during parsing. The regular Go path
+   keeps arbitrary-precision constants until their type is known. *)
+let parse_all ?(signed_literals=false) file source =
   let start () =
     let lexer = Lexer.create file source in
-    {lexer; token=Lexer.next lexer; depth=0; named_literals=true; braces=0; errors=[]}
+    {lexer; signed_literals; token=Lexer.next lexer; depth=0; named_literals=true; braces=0; errors=[]}
   in
   match start () with
   | exception Error (at,msg) -> Result.Error [at,msg]

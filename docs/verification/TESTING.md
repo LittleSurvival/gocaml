@@ -40,6 +40,19 @@ echo "4fa4f869b0f7fc6bb1eb2660e74657fbf04cdd290b5aef905585c86051b34d43  $d/go.tg
 go version
 ```
 
+## 原生指標與組合語言
+
+`make test` 與 `.\build.cmd test-full` 會比對 [pointer_cells.go](../../tests_backend/pointer_cells.go) 的輸出，涵蓋跨函式取址、巢狀欄位、循環、平行指派和迴圈中變數的位址。Linux 也會在 AddressSanitizer 下執行產物。
+
+[獨立連結測試](../../integration/standalone.py) 會在沒有 Go 的 PATH 下測試兩種最佳化等級，以 GCC 連結 `-S` 產物，核對輸出、錯誤訊息和退出碼。Linux 加測 `-no-pie`。僅使用原生執行期的程式也可在 Linux 以以下方式單獨驗證。
+
+```sh
+make core
+./gocaml -O2 -S tests/structs/valid/linked.go -o _build/linked.s
+gcc _build/linked.s -o _build/linked
+_build/linked
+```
+
 ## 差分與上游案例
 
 `make test-install` 會在暫存目錄測試[安裝與移除](../INSTALL.md)、搬移、重複更新、缺檔後重試及同名命令保護。它也會在不含 Go 的 PATH 從專案外編譯使用標準庫的程式，並檢查 `-O0` 與 `-O2` 的執行結果。

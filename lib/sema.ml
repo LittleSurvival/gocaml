@@ -76,6 +76,7 @@ let register_method (c,fn,sg) =
       let name = fn.name in
       match Expression.declared_type c recv with
       | I.Defined (id,_,base) when id>0 ->
+          if I.is_pointer base then error name.at "invalid pointer receiver base type";
           if name.it<>"_" then (
             (match base with
              | I.Struct fields when List.mem_assoc name.it fields ->
@@ -120,6 +121,7 @@ let literal c fn =
 
 let compile ?(packages=[]) ~executable files =
   let sources = Hashtbl.create 16 in
+  let pointees = Hashtbl.create 16 in
   let methods = Hashtbl.create 16 in
   let bridges = ref [] and blank_imports = ref false in
   let serial = ref 0 and initializations = ref [] in
@@ -140,7 +142,7 @@ let compile ?(packages=[]) ~executable files =
         if id.it="init" then error id.at "cannot import package as init";
         if id.it="_" && path.it<>"fmt" && not (Hashtbl.mem sources path.it) then blank_imports := true;
         define ~check_use:true imports id (lazy (Import path.it))) file.imports;
-      let c = {serial; literal; sources; outer=[]; methods; bridges; scopes=[imports;package]; locals=init_locals; deps=ref [];
+      let c = {serial; pointees; literal; sources; outer=[]; methods; bridges; scopes=[imports;package]; locals=init_locals; deps=ref [];
                iota=None; results=[]; named=[]; controls=[];
                labels=Hashtbl.create 0; breaks=Hashtbl.create 0;
                panics=Hashtbl.create 8} in
@@ -199,11 +201,13 @@ let compile ?(packages=[]) ~executable files =
         [I.Invoke("$stdinit",[],[])]) in
       let body = imports @ List.rev !initializations @ init @ [I.Invoke("$main",[],[])] in
       { I.name="main"; params=[]; results=[]; locals=List.rev !init_locals; body } :: funcs in
-    {I.globals; funcs}
+    {I.globals; funcs; layouts=[]}
   in
   let dependencies = Packages.order files packages
     |> List.map (fun (path,files) -> compile_package path files) in
   let root = compile_package "" files in
   let all = dependencies @ [root] in
-  {I.globals=List.concat_map (fun p -> p.I.globals) all;
+  let layouts = Hashtbl.fold (fun id target acc ->
+    (id,I.underlying (Lazy.force target))::acc) pointees [] |> List.sort compare in
+  {I.layouts; globals=List.concat_map (fun p -> p.I.globals) all;
    funcs=List.rev_append !bridges (List.concat_map (fun p -> p.I.funcs) all)}

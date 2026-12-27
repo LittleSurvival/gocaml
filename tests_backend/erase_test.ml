@@ -37,7 +37,7 @@ let example named =
       Invoke ("pair",[str],[word;other]);
     ]
   } in
-  {globals=[global]; funcs=[main;pair]}
+  {layouts=[]; globals=[global]; funcs=[main;pair]}
 
 let reject p =
   match Llvm.emit p with
@@ -47,7 +47,7 @@ let reject p =
 let invalid_ir x =
   let main = {name="main"; params=[]; results=[]; locals=[];
               body=[Set ([None],Values [x])]} in
-  match Verify.check {globals=[];funcs=[main]} with
+  match Verify.check {layouts=[]; globals=[];funcs=[main]} with
   | exception Failure msg when String.starts_with ~prefix:"invalid IR:" msg -> ()
   | _ -> failwith "accepted invalid machine operation"
 
@@ -75,11 +75,11 @@ let () =
   assert (not (needs_std p));
   let foreign = { name="foreign"; params=[]; results=[]; locals=[];
                   body=[Bridge "P:bytes"] } in
-  assert (needs_std {globals=[]; funcs=[foreign]});
-  assert (needs_std {globals=[{id=0; ty=Handle "error"; global=true}]; funcs=[]});
+  assert (needs_std {layouts=[]; globals=[]; funcs=[foreign]});
+  assert (needs_std {layouts=[]; globals=[{id=0; ty=Handle "error"; global=true}]; funcs=[]});
   let no_error = { foreign with results=[Handle "error"];
     body=[Return (Values [{ty=Handle "error"; op=Nil}])] } in
-  assert (needs_std {globals=[]; funcs=[no_error]});
+  assert (needs_std {layouts=[]; globals=[]; funcs=[no_error]});
   let machine = Erase.program p in
   assert (machine = example false);
   assert (Erase.program machine = machine);
@@ -89,7 +89,7 @@ let () =
   let bare_expression = {ty=word; op=Const (Number Z.zero)} in
   let main = {name="main"; params=[]; results=[]; locals=[];
               body=[Output (Println,[bare_expression])]} in
-  reject {globals=[];funcs=[main]};
+  reject {layouts=[]; globals=[];funcs=[main]};
   (* Dynamic element access and field offsets rely on the verifier to
      reject malformed layouts before emitting any raw memory operations. *)
   let byte = {ty=Uint8; op=Const (Number Z.one)} in
@@ -97,6 +97,10 @@ let () =
   let bytes = {ty=SliceTy Uint8; op=Nil} in
   let ints = {ty=SliceTy Int64; op=Nil} in
   List.iter invalid_ir [
+    {ty=Pointer Int; op=Address byte};
+    {ty=Pointer Int; op=Allocate byte};
+    {ty=Uint8; op=Deref {ty=Pointer Int;op=Nil}};
+    {ty=NamedPtr (99,"Missing");op=Nil};
     {ty=Uint8; op=Field (record,0)};
     {ty=String; op=Field (record,2)};
     {ty=Array (1,Uint8); op=Literal [1,byte]};

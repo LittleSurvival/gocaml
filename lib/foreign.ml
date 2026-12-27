@@ -24,6 +24,7 @@ let bridge c at key args outputs =
     | I.Array (_,elem) when not (T.scalar_element elem) ->
         error at "passing struct arrays through the standard library ABI is unsupported"
     | I.Struct _ -> error at "passing local structs through the standard library ABI is unsupported"
+    | I.Pointer _ | I.NamedPtr _ -> error at "native pointers cannot cross the SDK boundary"
     | I.UntypedNil -> error at "untyped nil at library boundary"
     | _ -> ()) (inputs @ outputs);
   let key = String.concat "\t" (key :: List.map C.typename inputs) in

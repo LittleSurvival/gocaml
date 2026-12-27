@@ -78,7 +78,8 @@ let identity path =
   else `Path (Unix.realpath path)
 
 let emit inputs (program:Ir.program) =
-  let libraries = if Ir.needs_std program && !mode=Executable then (
+  let needs_std = Ir.needs_std program in
+  let libraries = if needs_std && !mode=Executable then (
     let archive = Catalog.archive () in
     if not (Sys.file_exists archive) then
       failwith ("standard library missing (run " ^ Target.build_sdk ^ ")");
@@ -111,7 +112,15 @@ let emit inputs (program:Ir.program) =
        | Assembly | Object | Executable ->
            temporary ".ll" (fun ir ->
              lower ir;
-             if !mode <> Executable then
+             if !mode=Assembly && not needs_std then
+               (* Pull in just the reachable C runtime. Its internal symbols
+                  also permit existing callers to link a separate runtime. *)
+               temporary ".bc" (fun runtime ->
+                 write runtime Runtime_data.bitcode;
+                 temporary ".bc" (fun linked ->
+                   run "llvm-link" ["--internalize"; "--only-needed"; ir; runtime; "-o"; linked];
+                   codegen linked "asm" output))
+             else if !mode <> Executable then
                codegen ir (if !mode=Assembly then "asm" else "obj") output
              else temporary ".o" (fun obj ->
                codegen ir "obj" obj;

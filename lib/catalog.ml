@@ -104,6 +104,8 @@ let nilable name =
 
 let rec typename = function
   | Defined (_,name,_) | Handle name -> name
+  | Pointer t -> "*" ^ typename t
+  | NamedPtr (_,name) -> "*" ^ name
   | SliceTy elem -> "[]" ^ typename elem
   | Array (n,elem) -> Printf.sprintf "[%d]%s" n (typename elem)
   | Int -> "int" | Uint -> "uint" | Uintptr -> "uintptr" | Bool -> "bool"

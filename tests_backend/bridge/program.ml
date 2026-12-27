@@ -116,5 +116,5 @@ let () =
      wrapper "use" [Handle "any";words;Float32;Float64] [];
      wrapper "pins" [] [words;words]; wrapper "live" [words] [];
      wrapper "done" [] []; main] in
-  let program = Erase.program {globals=[]; funcs} in
+  let program = Erase.program {layouts=[]; globals=[]; funcs} in
   print_string (Llvm.emit ~optimize:(Sys.argv.(2)="O2") program)

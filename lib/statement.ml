@@ -8,13 +8,12 @@ let scoped c f =
   let result = f child in
   check_used (current child); result
 
-(* An array whose elements can escape through a slice must have a fresh
-   identity on every execution of its declaration. LLVM lowering only
-   allocates backing storage for variables that are actually sliced. *)
-let fresh_arrays vars =
-  List.filter_map (fun (v:I.var) -> match I.underlying v.ty with
-    | I.Array _ -> Some (I.Fresh v)
-    | _ -> None) vars
+(* Only variables viewed through slices or native addresses need a new
+   identity per declaration or iteration. The backend finds those uses. *)
+let fresh_bindings c vars =
+  if List.exists (fun control -> control.loop) c.controls
+  then List.map (fun v -> I.Fresh v) vars
+  else []
 
 let declare c (b:Ast.binding) =
   let scope = current c in
@@ -29,7 +28,7 @@ let declare c (b:Ast.binding) =
         if id.it = "_" then None else
         let v = local c ty in
         define ~check_use:true scope id (lazy (Variable v)); Some v) b.names types in
-      fresh_arrays (List.filter_map Fun.id vars) @ [I.Set(vars,values)]
+      fresh_bindings c (List.filter_map Fun.id vars) @ [I.Set(vars,values)]
 
 let destination ?(read=false) c e =
   match (strip e).it with
@@ -38,10 +37,10 @@ let destination ?(read=false) c e =
       (match source_member c path id with
        | Some (Variable v) -> Some (I.Slot v,v.ty)
        | _ -> error id.at "cannot assign to package selector %s" id.it)
-  | Selector (base,id) ->
-      let v = Option.get (target ~read:true c base) in
-      let i,ty = field id v.ty in
-      Some (I.FieldSlot(v,i),ty)
+  | Selector _ | Unary ("*",_) ->
+      let x = T.default e.at (expression c e) in
+      if not (I.addressable x) then error e.at "cannot assign to this expression";
+      Some (I.Place x,x.ty)
   | Index (base,index) ->
       let indexed = T.index e.at (expression c base) (expression c index) in
       (match indexed.form with
@@ -71,7 +70,7 @@ let assign c at left short values =
   let vars = List.map2 lhs left ts in
   if short && !added=[] then error at "no new variables on left of :=";
   let types = List.map2 (fun v ty -> match v with Some (_,t) -> t | None -> ty) vars ts in
-  fresh_arrays (List.rev !added) @ [I.Assign(List.map (Option.map fst) vars,coerce c at types values)]
+  fresh_bindings c (List.rev !added) @ [I.Assign(List.map (Option.map fst) vars,coerce c at types values)]
 
 let update c e op rhs =
   let operand x index ty =
@@ -84,10 +83,11 @@ let update c e op rhs =
   | I.Slot v,ty ->
       let value = T.binary e.at op (Term.runtime (load v)) rhs in
       I.Set([Some v],I.Values [T.assign e.at ty value])
-  | (I.FieldSlot(v,i) as dst),ty ->
-      let lhs = T.runtime {I.ty;op=I.Field(load v,i)} in
-      let result = T.binary e.at op lhs rhs in
-      I.Assign([Some dst],I.Values [T.assign e.at ty result])
+  | I.Place x,ty ->
+      let result = T.binary e.at op (T.runtime x) rhs in
+      (match (T.assign e.at ty result).op with
+       | I.Binary (_,_,y) -> I.PlaceUpdate (x,op,y)
+       | _ -> assert false)
   | I.Element(v,index),ty ->
       I.Update(v,index,op,operand (load v) index ty)
   | I.SliceElement(x,index),ty -> I.SliceUpdate(x,index,op,operand x index ty)

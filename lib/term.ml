@@ -17,6 +17,8 @@ let types = [
 let rec name = function
   | Defined (_,id,_) -> id
   | Handle n -> n
+  | Pointer t -> "*" ^ name t
+  | NamedPtr (_,id) -> "*" ^ id
   | UntypedNil -> "untyped nil"
   | SliceTy t -> "[]" ^ name t
   | Struct _ -> "struct"
@@ -24,7 +26,7 @@ let rec name = function
   | ty -> fst (List.find (fun (_,t) -> t = ty) types)
 let plain ty v = { ty; op = Const v }
 let zero ty = match underlying ty with
-  | SliceTy _ | Handle _ -> {ty; op=Nil}
+  | Pointer _ | NamedPtr _ | SliceTy _ | Handle _ -> {ty; op=Nil}
   | Float32 | Float64 -> plain ty (Float 0.)
   | String -> plain ty (Bytes "")
   | Bool -> plain ty (Boolean false)
@@ -38,7 +40,7 @@ let floating ty = match underlying ty with Float32 | Float64 -> true | _ -> fals
 let numeric ty = floating ty || integer ty
 let nilable ty = match underlying ty with
   | Handle n -> Catalog.nilable n
-  | SliceTy _ -> true
+  | Pointer _ | NamedPtr _ | SliceTy _ -> true
   | _ -> false
 let float_value at ty q =
   let x = Q.to_float q in
@@ -96,7 +98,8 @@ let element_type at ty = match underlying ty with
 let assignable a b =
   a=b || (underlying a=underlying b &&
            match a,b with
-           | (Array _|SliceTy _|Struct _),_ | _,(Array _|SliceTy _|Struct _) -> true
+           | (Array _|SliceTy _|Struct _|Pointer _|NamedPtr _),_
+           | _,(Array _|SliceTy _|Struct _|Pointer _|NamedPtr _) -> true
            | _ -> false)
 
 let compatible ty t =
@@ -268,7 +271,7 @@ let binary at op a b =
     let valid = match underlying kind with
       | UntypedNil -> false
       | SliceTy _ | Handle _ -> (op="==" || op="!=") && (a.kind=UntypedNil || b.kind=UntypedNil)
-      | Array _ | Struct _ -> op="==" || op="!="
+      | Pointer _ | NamedPtr _ | Array _ | Struct _ -> op="==" || op="!="
       | Bool -> List.mem op ["&&";"||";"==";"!="]
       | String -> comparison op || List.mem op ["+";"min";"max"]
       | _ -> comparison op || List.mem op ["+";"-";"*";"/";"%";"&";"|";"^";"&^";"min";"max"] in
@@ -301,12 +304,12 @@ let binary at op a b =
 let rec contains_call x =
   match x.op with
   | Const _ | Load _ | Nil | Callback _ -> false
-  | Make _ | Cap _ | Append _ | AppendSlice _ | Copy _ -> true
+  | Allocate _ | Make _ | Cap _ | Append _ | AppendSlice _ | Copy _ -> true
   | View (s,lo,hi,m) -> contains_call s ||
       List.exists (Option.fold ~none:false ~some:contains_call) [lo;hi;m]
   | Binary (("min"|"max"),_,_) | Unary (("min"|"max"),_) -> true
   | Literal elements -> List.exists (fun (_,e) -> contains_call e) elements
-  | Unary (_,a) | Convert a | Field (a,_) -> contains_call a
+  | Address a | Deref a | Unary (_,a) | Convert a | Field (a,_) -> contains_call a
   | Index (a,b) | Decode (a,b) | DecodeWidth (a,b) | Binary (_,a,b) ->
       contains_call a || contains_call b
   | Slice (s,lo,hi) -> contains_call s || Option.fold ~none:false ~some:contains_call lo ||

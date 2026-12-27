@@ -27,6 +27,42 @@ static _Noreturn void panic(const char *message) {
 _Noreturn void gc_divzero(void) { panic("integer divide by zero"); }
 _Noreturn void gc_negshift(void) { panic("negative shift amount"); }
 _Noreturn void gc_panic_exit(void) { exit(2); }
+_Noreturn void gc_nil(void) { panic("invalid memory address or nil pointer dereference"); }
+
+/* Native pointers may point inside an object or form cycles. Keep each
+ * address stable until program exit. Its destructor drops owned string
+ * fields, never other cells. This is separate from the SDK handle table. */
+typedef struct gc_cell {
+    struct gc_cell *next;
+    void (*drop)(void *);
+    unsigned char data[];
+} gc_cell;
+
+static gc_cell *cells;
+
+static void dispose_cells(void) {
+    while (cells) {
+        gc_cell *cell = cells;
+        cells = cell->next;
+        if (cell->drop)
+            cell->drop(cell->data);
+        free(cell);
+    }
+}
+
+void *gc_alloc_cell(uint64_t bytes, void (*drop)(void *)) {
+    if (!cells && atexit(dispose_cells) != 0)
+        panic("cannot register cell cleanup");
+    if (bytes > SIZE_MAX - sizeof(gc_cell))
+        panic("allocation too large");
+    gc_cell *cell = calloc(1, sizeof(gc_cell) + (bytes ? bytes : 1));
+    if (!cell)
+        panic("out of memory");
+    cell->next = cells;
+    cell->drop = drop;
+    cells = cell;
+    return cell->data;
+}
 
 _Noreturn void gc_bounds(uint64_t index, uint64_t size, int32_t is_signed) {
     if (is_signed && index > INT64_MAX) {
@@ -359,6 +395,13 @@ void gc_print_string(int32_t err, const unsigned char *data, uint64_t len) {
 #endif
     if (len)
         fwrite(data, 1, len, stream(err));
+}
+
+void gc_print_pointer(int32_t err, const void *p) {
+    if (p || err)
+        fprintf(stream(err), "0x%" PRIxPTR, (uintptr_t)p);
+    else
+        fputs("<nil>", stream(err));
 }
 
 void gc_print_int(int32_t err, int64_t n) {

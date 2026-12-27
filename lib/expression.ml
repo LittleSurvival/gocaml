@@ -72,18 +72,50 @@ let find_method c at ty name =
        | None -> None)
   | _ -> None
 
+let pointee c at ty = match I.underlying ty with
+  | I.Pointer t -> t
+  | I.NamedPtr (id,_) -> Lazy.force (Hashtbl.find c.pointees id)
+  | _ -> error at "cannot dereference %s" (T.name ty)
+
 (* fmt and panic can dispatch to methods through interfaces. Reject that
    implicit call until its evaluation and recovery rules are implemented. *)
-let rec check_format c at ty =
-  let custom name = match find_method c at ty name with
-    | Some {inputs=[_];outputs=[I.String];_} -> true
-    | _ -> false in
-  if custom "Error" || custom "String" then
-    error at "implicit Error or String method calls are not supported";
-  match I.underlying ty with
-  | I.Struct fields -> List.iter (fun (_,t) -> check_format c at t) fields
-  | I.Array (_,t) | I.SliceTy t -> check_format c at t
-  | _ -> ()
+let check_format c at ty =
+  let methods ty =
+    let custom name = match find_method c at ty name with
+      | Some {inputs=[_];outputs=[I.String];_} -> true
+      | _ -> false in
+    if custom "Error" || custom "String" then
+      error at "implicit Error or String method calls are not supported" in
+  let rec inspect top ty =
+    methods ty;
+    match I.underlying ty with
+    | I.Struct fields -> List.iter (fun (_,t) -> inspect false t) fields
+    | I.Array (_,t) | I.SliceTy t -> inspect false t
+    | I.Pointer _ | I.NamedPtr _ ->
+        let elem = pointee c at ty in
+        (match ty with I.NamedPtr _ -> methods elem | _ -> ());
+        (* fmt only follows the first pointer to a struct. Stop at nested
+           pointers so recursive type graphs cannot cause infinite walks. *)
+        (match I.underlying elem with
+         | I.Struct _ as t when top -> inspect false t
+         | _ -> ())
+    | _ -> () in
+  inspect true ty
+
+let check_pointee at ty =
+  if not (I.cell_type ty) || Foreign.library_type ty then
+    error at "unsupported native pointer target %s" (T.name ty);
+  ty
+
+let pointer_type c at ty =
+  let t = check_pointee at ty in
+  (match t with
+   | I.Defined (id,_,_) -> Hashtbl.replace c.pointees id (lazy t)
+   | _ -> ());
+  I.pointer t
+
+let deref c at (x:I.expr) =
+  {I.ty=pointee c at x.ty; op=I.Deref x}
 
 let rec expression c e =
   let at = e.at in
@@ -142,7 +174,15 @@ let rec expression c e =
            let ty = declared_type c typ in
            let v = T.default at (record_literal c at ty items) in
            Foreign.single c at "N:copy" [v] (I.Handle ("*"^Catalog.typename ty))
-       | _ -> error at "unsupported address operand")
+       | _ ->
+           let value = T.default x.at (expression c x) in
+           let ty = pointer_type c at value.ty in
+           let op = match (strip x).it with
+             | NamedLit _ | StructLit _ -> I.Allocate value
+             | _ when I.addressable value -> I.Address value
+             | _ -> error x.at "cannot take the address of this expression" in
+           T.runtime {I.ty; op})
+  | Unary ("*",x) -> T.runtime (deref c at (T.default x.at (expression c x)))
   | Unary (op,x) -> T.unary at op (expression c x)
   | Binary (op,a,b) ->
       let a = expression c a in
@@ -174,6 +214,7 @@ let rec expression c e =
        | None ->
            let x = T.default at (expression c base) in
            if Foreign.library_type x.ty then Foreign.field c id.at x id.it else
+           let x = if I.is_pointer x.ty then deref c at x else x in
            let i,ty = field id x.ty in
            T.runtime {I.ty;op=I.Field(x,i)})
   | Call (f,args) -> single at (call c f args)
@@ -186,6 +227,19 @@ and dimension c e =
   | _ -> error e.at "array length or key must be a nonnegative integer constant"
 
 and declared_type c = function
+  | Pointer (at,(Named id as elem)) ->
+      (* The declaration exists before its fields are forced. Only a pointer
+         may break a recursive type dependency, never a by-value field. *)
+      (match find c id.it with
+       | Some {nominal=Some key; binding; _} ->
+           if not (Hashtbl.mem c.pointees key) then
+             Hashtbl.add c.pointees key (lazy (
+               match Lazy.force binding with
+               | Alias t -> check_pointee at t
+               | _ -> assert false));
+           I.NamedPtr (key,id.it)
+       | _ -> pointer_type c at (declared_type c elem))
+  | Pointer (at,elem) -> pointer_type c at (declared_type c elem)
   | Named id -> named_type c id
   | Qualified (id,member) ->
       let path = Foreign.import c id in
@@ -207,7 +261,7 @@ and declared_type c = function
       let fields = List.concat_map (fun (names,typ) ->
         let ty = declared_type c typ in
         List.map (fun id ->
-          if not (I.integer ty || List.mem (I.underlying ty) [I.Bool;I.String]) then
+          if not (I.cell_type ty) then
             error id.at "unsupported field type %s" (T.name ty);
           if id.it<>"_" && Hashtbl.mem used id.it then error id.at "duplicate field %s" id.it;
           Hashtbl.replace used id.it ();
@@ -219,7 +273,7 @@ and declared_type c = function
       if not (I.integer t || I.underlying t=I.Bool) then (
         let rec location = function
           | Named id | Qualified (id,_) -> id.at | Array (size,_) -> size.at | SliceType t -> location t
-          | Struct(at,_) | Map(at,_,_) -> at in
+          | Pointer(at,_) | Struct(at,_) | Map(at,_,_) -> at in
         error (location elem) "unsupported slice element type");
       I.SliceTy t)
   | Array (size,elem) ->
@@ -303,6 +357,13 @@ and group ?(count=1) c = function
            | q -> Singles [single e.at q])
        | _ -> assert false)
   | es -> Singles (List.map (expression c) es)
+
+and allocation_type c e =
+  match (strip e).it with
+  | Name name -> named_type c {it=name;at=e.at}
+  | TypeExpr t -> declared_type c t
+  | Unary ("*",x) -> pointer_type c e.at (allocation_type c x)
+  | _ -> error e.at "new expects a type"
 
 and make_slice c at args =
   let typ,sizes = match args with
@@ -409,9 +470,15 @@ and call ?(statement=false) c fn args =
          | _ -> false) (kinds g)
     then error at "unsupported builtin print argument";
     if (p=I.FmtPrint || p=I.FmtPrintln) &&
-       (not statement || List.exists Foreign.needs_library (kinds g))
+       (not statement || List.exists (fun t -> t<>I.UntypedNil && Foreign.needs_library t) (kinds g))
     then foreign (if p=I.FmtPrint then "fmt.Print" else "fmt.Println") g
-    else Effect (I.Output(p,unpack c at (kinds g) g)) in
+    else
+      (* An untyped nil passed to fmt has no dynamic type. A null scalar
+         pointer has the same formatting and spacing in the native printer. *)
+      let types = List.map (function
+        | I.UntypedNil when p=I.FmtPrint || p=I.FmtPrintln -> I.Pointer I.Int
+        | ty -> ty) (kinds g) in
+      Effect (I.Output(p,unpack c at types g)) in
   match (strip fn).it with
   | FuncLit fn ->
       let sg = c.literal c fn in
@@ -441,7 +508,11 @@ and call ?(statement=false) c fn args =
                          ignore (Catalog.source_type id.at name);
                          Conversion (Foreign.single c at ("N:"^name) [] (I.Handle ("*"^name)))
                      | None -> error id.at "expected a library type")
-                | _ -> error at "new requires a supported library type")
+                | [e] ->
+                    let t = allocation_type c e in
+                    let ty = pointer_type c at t in
+                    Conversion (T.runtime {I.ty;op=I.Allocate (T.zero t)})
+                | _ -> error at "new expects one type")
            | "append" -> Conversion (append c at args)
            | "copy" -> Conversion (copy_slices c at args)
            | "clear" ->
@@ -500,6 +571,7 @@ and call ?(statement=false) c fn args =
                (match I.underlying x.ty with
                 | I.Array _ | I.SliceTy _ | I.Struct _ | I.Handle _ | I.Float32 | I.Float64 ->
                     error at "unsupported panic argument"
+                | I.Pointer _ | I.NamedPtr _ -> error at "unsupported pointer panic argument"
                 | _ -> ());
                let name = match x.ty with
                  | I.Defined(_,name,_) -> Some ("main." ^ name)
@@ -567,7 +639,11 @@ and call ?(statement=false) c fn args =
              let addressable = match x.op with I.Load _ -> true | _ -> false in
              let sg,actuals = Foreign.method_call c member.at x addressable member.it (terms (group c args)) in
              Apply(sg,actuals))
-           else method_call x.ty (Some x))
+           else
+             let receiver = match x.ty with
+               | I.NamedPtr _ -> deref c base.at x
+               | _ -> x in
+             method_call receiver.ty (Some receiver))
   | _ -> error at "unsupported call target"
 
 let alias c scope (id,is_alias,t) =
@@ -576,7 +652,8 @@ let alias c scope (id,is_alias,t) =
   let binding = lazy (
     let ty = declared_type c t in
     Alias (if is_alias then ty else I.Defined(key,id.it,I.underlying ty))) in
-  define scope id binding;
+  let nominal = if is_alias then None else Some key in
+  define ?nominal scope id binding;
   binding
 
 let invoke c e =

@@ -5,6 +5,7 @@ type typ =
   | Named of ident
   | Qualified of ident * ident
   | Array of expr * typ
+  | Pointer of loc * typ
   | SliceType of typ
   | Map of loc * typ * typ
   | Struct of loc * (ident list * typ) list

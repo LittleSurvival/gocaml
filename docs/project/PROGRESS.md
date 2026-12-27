@@ -1,5 +1,12 @@
 # 開發紀錄
 
+## 原生指標與獨立組合語言，2026-12-28
+
+本機 main。原生指標支援 `new`、取址、解參照、巢狀欄位、間接遞迴結構與 nil 檢查。指標可以跨函式保留欄位位址，配置的空間在程式結束時回收。[設計取捨](../design/DECISIONS.md)與[限制](../design/KNOWN_ISSUES.md)另列。
+
+- Ubuntu 24.04 的 `make test` 和 Windows x64 的 `.\build.cmd test-full` 均通過 83 個編譯檢查及 353 個 Go 對 `-O0`、`-O2` 差分案例。兩平台各通過 252 個標準庫案例、25 個官方範例及兩個 go-euler 程式。[指標案例](../../tests_backend/pointer_cells.go)也通過 Linux 產物的 AddressSanitizer 檢查。Linux 另通過安裝、標準庫、型別矩陣、509 個官方負例及兩輪各 512 次變異測試。標準庫測試曾在 WSL2 核心等待 `gc.go` 的程序退出，重跑整套通過，原因尚未確認。
+- 兩平台以不含 SDK 的編譯器檢查外部課程測資，109 個型別案例均符合預期。34 個正常程式在兩個最佳化等級的執行檔及 GCC 連結產物均與 Go 1.22.12 的標準輸出一致，另有兩個預期的執行期錯誤。Linux 另以 `Parser.parse_all ~signed_literals:true` 檢查 154 個語法案例。這些結果未涵蓋課程指定的命令列介面。可在專案內重跑的[獨立連結測試](../verification/TESTING.md#原生指標與組合語言)包含 nil 寫入的求值次序。
+
 ## Windows 原生建置與安裝，2026-12-12
 
 本機 main。新增[原生 Windows x64 建置及全域安裝](../INSTALL.md)。以 Windows 11 x64、Python 3.14、OCaml 5.3.0、WinLibs LLVM 19.1.7、Go 1.22.12 驗證。編譯器與產物都採用 PE32+，`-c` 產生 AMD64 COFF。Linux 維持 ELF。Windows 版不需要 WSL。

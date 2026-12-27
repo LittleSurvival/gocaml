@@ -1,7 +1,14 @@
-"""Embed a relocatable runtime so the executable can be moved on its own."""
+"""Embed the native object for executables and LLVM bitcode for standalone assembly."""
 import sys
 from pathlib import Path
 
-data = Path(sys.argv[1]).read_bytes()
-literal = "".join(f"\\x{x:02x}" for x in data)
-Path(sys.argv[2]).write_text(f'let object_code = "{literal}"\n', encoding="ascii")
+
+def literal(path):
+    return "".join(f"\\x{x:02x}" for x in Path(path).read_bytes())
+
+
+obj, bitcode, output = sys.argv[1:]
+Path(output).write_text(
+    f'let object_code = "{literal(obj)}"\nlet bitcode = "{literal(bitcode)}"\n',
+    encoding="ascii",
+)

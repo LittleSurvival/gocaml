@@ -9,6 +9,8 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from standalone import check_assembly
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "_windows" / "bin"
 DRIVER = ROOT / "scripts" / "windows.py"
@@ -71,6 +73,7 @@ def cli(work, compiler):
     for key in ("GOCAML_STDLIB", "GOROOT", "GOPATH", "OCAMLLIB", "OPAMROOT"):
         env.pop(key, None)
     require(not shutil.which("go", path=path), "Go leaked onto test PATH")
+    check_assembly(compiler, work, env)
     require(not shutil.which("ocamlopt", path=path), "OCaml leaked onto test PATH")
     require(Path(shutil.which("gocaml.exe", path=path)).samefile(compiler), compiler)
     source = work / "測試 主檔.go"
@@ -232,7 +235,7 @@ def shared_test(work):
 
     archive = work / "tools.zip"
     with ZipFile(archive, "w") as z:
-        for tool in ("opt", "llc", "clang", "ld.lld", "gcc", "g++", "llvm-ar"):
+        for tool in ("opt", "llc", "llvm-link", "clang", "ld.lld", "gcc", "g++", "llvm-ar"):
             z.writestr(f"mingw64/bin/{tool}.exe", b"tool fixture")
     tools = shared / "toolchains/winlibs/mingw64/bin"
 

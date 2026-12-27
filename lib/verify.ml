@@ -22,13 +22,26 @@ let field_type ?(blank=false) ty i =
       require "blank field access" (blank || id<>"_"); t
   | _ -> failwith "invalid IR: struct field"
 let check (p:program) =
-  let validate ty =
+  let target t =
+    require "expected pointer" (is_pointer t);
+    let ty = try pointee p.layouts t with Not_found ->
+      failwith "invalid IR: missing pointer target" in
+    require "invalid pointer target" (cell_type ty);
+    ty in
+  let rec validate ty =
     require "defined type after erasure" (ty=representation ty);
     match ty with
     | Array _ | SliceTy _ -> ignore (element ty)
+    | Pointer t -> ignore (target ty); validate t
+    | NamedPtr _ -> ignore (target ty)
     | Struct fields -> List.iter (fun (_,t) ->
-        require "field type" (integer t || t=String || t=Bool)) fields
+        require "field type" (cell_type t); validate t) fields
     | _ -> () in
+  let seen = Hashtbl.create 16 in
+  List.iter (fun (id,t) ->
+    require "duplicate layout" (not (Hashtbl.mem seen id));
+    require "invalid layout" (cell_type t);
+    Hashtbl.add seen id (); validate t) p.layouts;
   let funcs = Hashtbl.create 64 and ids = Hashtbl.create 128 in
   let register global v =
     require "storage class" (v.global = global);
@@ -64,7 +77,11 @@ let check (p:program) =
        | Const (Bytes _) -> require "string literal" (e.ty=String)
        | Load v -> var v; require "load" (v.ty=e.ty)
        | Field (x,i) -> require "field read" (e.ty=field_type (expr x) i)
-       | Nil -> (match e.ty with Handle _ -> () | _ -> ignore (slice e.ty))
+       | Nil -> (match e.ty with Handle _ | NamedPtr _ | Pointer _ -> () | _ -> ignore (slice e.ty))
+       | Address x ->
+           require "address" (addressable x && expr x = target e.ty)
+       | Allocate x -> require "allocation" (expr x = target e.ty)
+       | Deref x -> require "dereference" (target (expr x) = e.ty)
        | Make (n,m) -> ignore (slice e.ty); int n; Option.iter int m
        | Cap x -> ignore (slice (expr x)); require "capacity" (e.ty=Int)
        | View (x,lo,hi,m) ->
@@ -157,18 +174,24 @@ let check (p:program) =
           require "library bridge body" (f.body=[Bridge key] && f.locals=[] &&
             String.starts_with ~prefix:"$std" f.name &&
             List.length (String.split_on_char '\t' key)=1+List.length f.params);
-          List.iter (function Struct _ | UntypedNil | Defined _ -> require "bridge type" false
-                             | _ -> ()) (List.map var_type f.params @ f.results)
-      | Fresh v -> var v; require "fresh global" (not v.global); ignore (array v.ty)
+          List.iter (function
+            | Struct _ | UntypedNil | Defined _ | Pointer _ | NamedPtr _ -> require "bridge type" false
+            | _ -> ()) (List.map var_type f.params @ f.results)
+      | Fresh v -> var v; require "fresh global" (not v.global)
       | Assign (targets,values) ->
           let ts = rhs values in
           require "assignment arity" (List.length targets = List.length ts);
           List.iter2 (fun dst ty -> match dst with
             | None -> ()
             | Some (Slot v) -> var v; require "assign" (ty=v.ty)
-            | Some (FieldSlot (v,i)) -> var v; require "field store" (ty=field_type v.ty i)
+            | Some (Place x) -> require "indirect store" (addressable x && expr x=ty)
             | Some (SliceElement (x,i)) -> require "slice element store" (check_slice x i=ty)
             | Some (Element (v,i)) -> require "element store" (check_element v i=ty)) targets ts
+      | PlaceUpdate (x,op,y) ->
+          require "addressable update" (addressable x);
+          let ty = expr x in
+          if ty=String then require "string update" (op="+" && expr y=String)
+          else update ty op y
       | Update (v,i,op,y) -> update (check_element v i) op y
       | SliceUpdate (x,i,op,y) -> update (check_slice x i) op y
       | Clear x -> ignore (slice (expr x))

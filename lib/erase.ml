@@ -11,6 +11,9 @@ let rec expression e =
     | Const _ as op -> op
     | Callback name -> Callback name
     | Nil -> Nil
+    | Address x -> Address (expression x)
+    | Allocate x -> Allocate (expression x)
+    | Deref x -> Deref (expression x)
     | Make (len,cap) -> Make (expression len, Option.map expression cap)
     | Cap x -> Cap (expression x)
     | View (x,lo,hi,m) ->
@@ -44,7 +47,7 @@ let values = function
 
 let target = function
   | Slot v -> Slot (variable v)
-  | FieldSlot (v,index) -> FieldSlot (variable v,index)
+  | Place x -> Place (expression x)
   | SliceElement (x,index) -> SliceElement (expression x,expression index)
   | Element (v,index) -> Element (variable v,expression index)
 
@@ -53,6 +56,7 @@ let rec statement = function
   | Fresh v -> Fresh (variable v)
   | Assign (targets,rhs) -> Assign (List.map (Option.map target) targets,values rhs)
   | Clear x -> Clear (expression x)
+  | PlaceUpdate (x,op,y) -> PlaceUpdate (expression x,op,expression y)
   | SliceUpdate (x,index,op,rhs) ->
       SliceUpdate (expression x,expression index,op,expression rhs)
   | Update (v,index,op,rhs) -> Update (variable v,expression index,op,expression rhs)
@@ -77,4 +81,5 @@ let func fn =
             body = List.map statement fn.body }
 
 let program p =
-  { globals = List.map variable p.globals; funcs = List.map func p.funcs }
+  { layouts = List.map (fun (id,t) -> id,representation t) p.layouts;
+    globals = List.map variable p.globals; funcs = List.map func p.funcs }

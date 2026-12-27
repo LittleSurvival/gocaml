@@ -151,7 +151,7 @@ Once `gocaml` is on `PATH`, you can compile from any directory without Go, OCaml
 | Host | Keep available for compilation | Object file | Executable |
 | --- | --- | --- | --- |
 | Windows x64 | WinLibs from `setup` or a compatible installation on `PATH` | COFF (`a.obj`) | PE32+ (`a.exe`) |
-| Linux x86-64 | LLVM 18 (`opt`, `llc`, `clang`) and the system linker | ELF (`a.o`) | ELF (`a.out`) |
+| Linux x86-64 | LLVM 18 (`opt`, `llc`, `llvm-link`, `clang`) and the system linker | ELF (`a.o`) | ELF (`a.out`) |
 
 The build host determines the target. Native Windows builds produce Windows executables. WSL builds produce Linux executables. Cross-compilation is unavailable.
 
@@ -203,7 +203,7 @@ gocaml [-O0|-O2] [--check|--emit-llvm|-S|-c] [--package IMPORTPATH=FILE.go]... [
 | `-O2` | Enable the standard LLVM O2 pipeline |
 | `--check` | Parse and type-check a package, including non-main packages |
 | `--emit-llvm` | Emit verified textual LLVM IR |
-| `-S` | Emit assembly |
+| `-S` | Emit assembly. Programs that use only the native runtime can link directly with GCC. |
 | `-c` | Emit a relocatable object file |
 | `--package IMPORTPATH=FILE.go` | Provide a dependency package from source, one file per flag, repeatable |
 | `-o PATH` | The executable defaults to `a.exe` on Windows and `a.out` on Linux. Use `-o -` only with `--emit-llvm` and `-S` |
@@ -237,7 +237,8 @@ For dependencies, pass `--package` once per source file. See [compiling `unicode
 | | Floating point | 🚧 |
 | | Arrays, slices, maps, structs | 🚧 |
 | | Complex numbers | 🚧 |
-| | Generic type and function declarations, user-defined interfaces, type assertions, general pointers | ❌ |
+| | Native pointers to integers, booleans, strings, structs and other pointers | 🚧 |
+| | Generic type and function declarations, user-defined interfaces, type assertions | ❌ |
 | **Functions** | Multiple results, recursion, value-receiver method expressions | ✅ |
 | | Methods (value receivers only) | 🚧 |
 | | Function literals (no captured outer variables) | 🚧 |
@@ -297,9 +298,9 @@ flowchart LR
 | Semantic analysis | `Sema`, `Scope`, `Expression`, `Statement`, `Term` | Build scopes, check types, evaluate integer constants with Zarith, and lower to a typed structured IR |
 | Type erasure | `Erase`, `Verify` | Lower to a machine representation while preserving evaluation order and side effects, then verify IR invariants |
 | Code generation | `Llvm` | Emit textual LLVM IR |
-| Optimization and linking | `opt`, `llc`, `clang` | Verify IR, optionally optimize with `-O2`, emit an object, and link the runtime and any required SDK |
+| Optimization and linking | `opt`, `llvm-link`, `llc`, `clang` | Verify and optionally optimize IR. Link the native runtime into standalone assembly or link the executable with the runtime and any required SDK. |
 
-Native values use single-threaded reference counting. The Go runtime manages standard library objects. See [Architecture and memory management](docs/design/ARCHITECTURE.md) and [Design decisions](docs/design/DECISIONS.md).
+Native strings and slice storage use single-threaded reference counting. Local variables whose addresses escape and values allocated with `new` keep stable addresses until the program exits. The Go runtime manages standard library objects. See [Architecture and memory management](docs/design/ARCHITECTURE.md) and [Design decisions](docs/design/DECISIONS.md).
 
 ## 🔧 Building from source
 

@@ -28,6 +28,9 @@ declare void @gc_to_slice(ptr, ptr, i64, i64)
 declare ptr @gc_from_slice(ptr, i64, i64, ptr)
 declare void @gc_negshift() noreturn
 declare void @gc_divzero() noreturn
+declare void @gc_nil() noreturn
+declare ptr @gc_alloc_cell(i64, ptr)
+declare void @gc_print_pointer(i32, ptr)
 declare void @gc_panic_exit() noreturn
 declare void @gc_bounds(i64, i64, i32) noreturn
 declare void @gc_retain(ptr)
@@ -67,6 +70,7 @@ let rec llvm_type = function
   | UntypedNil | Defined _ -> invalid_arg "unresolved type reached LLVM lowering"
   | SliceTy (Defined _ | UntypedNil) -> invalid_arg "unresolved slice element type"
   | SliceTy _ -> "%slice"
+  | Pointer _ | NamedPtr _ -> "ptr"
   | Struct fields ->
       "{ " ^ String.concat ", " (List.map (fun (_,t) -> llvm_type t) fields) ^ " }"
   | Array (_, Struct fields)
@@ -93,14 +97,19 @@ let symbol name =
 
 let slot v = (if v.global then "@g" else "%v") ^ string_of_int v.id
 
-(* Taking an array slice observes storage identity across assignments,
-   calls and returns. Mark every viewed variable, including globals referenced
-   by a different function. Other arrays stay plain LLVM aggregates. *)
-let viewed_arrays program =
-  let found = Hashtbl.create 8 in
+(* Array slices share a backing descriptor. Native addresses instead
+   escape into stable cells. A field address keeps the entire root alive,
+   while &p.field for a pointer p needs only the existing pointee. *)
+let storage_uses program =
+  let found = Hashtbl.create 8 and escaped = Hashtbl.create 8 in
+  let rec mark x = match x.op with
+    | Load v when not v.global -> Hashtbl.replace escaped v.id ()
+    | Field (base,_) -> mark base
+    | _ -> () in
   let rec expr e = match e.op with
     | Load _ | Const _ | Callback _ | Nil -> ()
-    | Len x | Cap x | Unary (_,x) | Convert x | Field (x,_) -> expr x
+    | Address x -> mark x; expr x
+    | Allocate x | Deref x | Len x | Cap x | Unary (_,x) | Convert x | Field (x,_) -> expr x
     | Binary (_,x,y) | AppendSlice (x,y) | Copy (x,y) | Index (x,y)
     | Decode (x,y) | DecodeWidth (x,y) -> expr x; expr y
     | Make (n,m) -> expr n; Option.iter expr m
@@ -117,7 +126,8 @@ let viewed_arrays program =
   in
   let rhs = function Values xs | Multi (_,xs,_) -> List.iter expr xs in
   let target = function
-    | Slot _ | FieldSlot _ -> ()
+    | Slot _ -> ()
+    | Place x -> expr x
     | Element (_,i) -> expr i
     | SliceElement (x,i) -> expr x; expr i
   in
@@ -127,6 +137,7 @@ let viewed_arrays program =
     | Assign (lhs,r) -> List.iter (Option.iter target) lhs; rhs r
     | Update (_,i,_,y) -> expr i; expr y
     | SliceUpdate (x,i,_,y) -> expr x; expr i; expr y
+    | PlaceUpdate (x,_,y) -> expr x; expr y
     | Clear x | Panic (_,x) -> expr x
     | Invoke (_,xs,_) | Output (_,xs) -> List.iter expr xs
     | If (x,yes,no) -> expr x; block yes; block no
@@ -134,11 +145,14 @@ let viewed_arrays program =
     | Switch arms -> List.iter (fun (test,body,_) -> Option.iter expr test; block body) arms
   ) stmts in
   List.iter (fun fn -> block fn.body) program.funcs;
-  found
+  found,escaped
 
 type builder = {
   optimize : bool;
   viewed : (int,unit) Hashtbl.t;
+  escaped : (int,unit) Hashtbl.t;
+  layouts : (int * typ) list;
+  drops : (typ,string) Hashtbl.t;
   data : Buffer.t;
   entry : Buffer.t;
   code : Buffer.t;
@@ -229,11 +243,29 @@ let rec ownership b action ty value = match ty with
 let retain b ty value = ownership b "retain" ty value
 let release b (ty, value) = ownership b "release" ty value
 
+let allocate_cell b ty =
+  let drop = if not (managed ty) then "null" else
+    match Hashtbl.find_opt b.drops ty with
+    | Some name -> name
+    | None ->
+        let name = fresh b "@drop.cell." in
+        Hashtbl.add b.drops ty name;
+        name in
+  temp b "call ptr @gc_alloc_cell(i64 ptrtoint (ptr getelementptr (%s, ptr null, i32 1) to i64), ptr %s)"
+    (llvm_type ty) drop
+
+let checked_pointer b ptr =
+  panic_if b (temp b "icmp eq ptr %s, null" ptr) "@gc_nil()";
+  ptr
+
+let escaped b v = Hashtbl.mem b.escaped v.id
 let boxed b v = Hashtbl.mem b.viewed v.id
-let storage b (v : var) = if boxed b v then "%slice" else llvm_type v.ty
+let storage b (v : var) =
+  if escaped b v then "ptr" else if boxed b v then "%slice" else llvm_type v.ty
 let descriptor b v = temp b "load %%slice, ptr %s" (slot v)
 let address b v =
-  if boxed b v then temp b "extractvalue %%slice %s, 0" (descriptor b v)
+  if escaped b v then temp b "load ptr, ptr %s" (slot v)
+  else if boxed b v then temp b "extractvalue %%slice %s, 0" (descriptor b v)
   else slot v
 
 let load b (v : var) = temp b "load %s, ptr %s" (llvm_type v.ty) (address b v)
@@ -244,7 +276,8 @@ let drop_slot b (v : var) =
 (* Assignment overwrites a boxed array in place. Only rebinding or leaving
    scope may release its backing, which may still be owned by escaped slices. *)
 let release_storage b (v : var) =
-  if boxed b v then (
+  if escaped b v then () (* cell owns this value until shutdown *)
+  else if boxed b v then (
     let root = address b v in
     instr b "call void @gc_release(ptr %s)" root)
   else drop_slot b v
@@ -467,11 +500,13 @@ let compare_member b different ty x y =
 
 (* Compare fields in declaration order, skipping blank fields and padding.
    Nested array elements jump directly to the enclosing mismatch block. *)
-let compare_fields b different ty fields lhs rhs =
+let rec compare_fields b different ty fields lhs rhs =
   List.iteri (fun index (name,t) ->
     if name <> "_" then (
       let x = field b ty lhs index and y = field b ty rhs index in
-      compare_member b different t x y)
+      match t with
+      | Struct nested -> compare_fields b different t nested x y
+      | _ -> compare_member b different t x y)
   ) fields
 
 let compare_arrays b op ty lhs rhs =
@@ -511,7 +546,9 @@ let element_size ty =
   if elem = Bool then 1 else width elem / 8
 
 let initialize_storage b v =
-  if boxed b v then (
+  if escaped b v then
+    instr b "store ptr %s, ptr %s" (allocate_cell b v.ty) (slot v)
+  else if boxed b v then (
     let n, elem = array_type v.ty in
     instr b "call void @gc_make(ptr %s, i64 %d, i64 %d, i64 %d)"
       (slot v) n n (element_size (SliceTy elem)))
@@ -559,6 +596,17 @@ let rec expression b expr =
       if expr.ty <> Uintptr then invalid_arg "invalid callback pointer type";
       temp b "ptrtoint ptr %s to i64" (symbol name)
   | Nil -> "zeroinitializer"
+  | Address x -> prepare_place b x ()
+  | Deref x ->
+      let addr = checked_pointer b (expression b x) in
+      let result = temp b "load %s, ptr %s" (llvm_type expr.ty) addr in
+      retain b expr.ty result;
+      result
+  | Allocate x ->
+      let value = expression b x in
+      let ptr = allocate_cell b x.ty in
+      instr b "store %s %s, ptr %s" (llvm_type x.ty) value ptr;
+      ptr
   | Make (len,cap) ->
       let len = fst (evaluate_index b len) in
       let cap = match cap with None -> len | Some e -> fst (evaluate_index b e) in
@@ -813,6 +861,20 @@ and slice_access b x stable =
   | _ ->
       let value = expression b x in
       value, (fun () -> release b (x.ty,value))
+(* Capture pointer operands before evaluating the right side. Delay
+   the actual store (and a possible nil panic) until assignment phase two. *)
+and prepare_place b e =
+  match e.op with
+  | Load v ->
+      let ptr = address b v in
+      (fun () -> ptr)
+  | Deref x ->
+      let ptr = expression b x in
+      (fun () -> checked_pointer b ptr)
+  | Field (base,i) ->
+      let parent = prepare_place b base in
+      (fun () -> field_address b base.ty (parent ()) i)
+  | _ -> invalid_arg "not an addressable place"
 and evaluate_index b e =
   cast_int b e.ty Uint64 (expression b e), Bool.to_int (signed e.ty)
 and arguments b exprs =
@@ -837,8 +899,25 @@ let output b printer args =
   let stream = match printer with Print | Println -> 1 | FmtPrint | FmtPrintln -> 0 in
   let newline = printer = Println || printer = FmtPrintln in
   let char c = instr b "call void @gc_print_char(i32 %d, i32 %d)" stream (Char.code c) in
-  let rec print_value ty value =
+  let rec print_value ?(top=false) ty value =
     match ty with
+    | Pointer _ | NamedPtr _ ->
+        let raw () = instr b "call void @gc_print_pointer(i32 %d, ptr %s)" stream value in
+        (* fmt expands a non-nil pointer to a struct only at top level.
+           Pointers nested in the struct print addresses, even for cycles. *)
+        (match pointee b.layouts ty with
+         | Struct _ as t when top && stream=0 ->
+             let empty = fresh b "nil" and full = fresh b "nonnull" and done_ = fresh b "done" in
+             branch b (temp b "icmp eq ptr %s, null" value) empty full;
+             start b empty;
+             raw (); jump b done_;
+             start b full;
+             char '&';
+             let x = temp b "load %s, ptr %s" (llvm_type t) value in
+             retain b t x;
+             print_value t x; jump b done_;
+             start b done_
+         | _ -> raw ())
     | Struct fields ->
         char '{';
         List.iteri (fun i (_,member_ty) ->
@@ -886,7 +965,7 @@ let output b printer args =
     | (ty, value) :: rest ->
         if prev <> None && (newline || (printer = FmtPrint && prev <> Some String && ty <> String))
         then char ' ';
-        print_value ty value;
+        print_value ~top:true ty value;
         write (Some ty) rest
   in
   write None vs;
@@ -999,7 +1078,12 @@ let rec statements b slots targets stmts =
   let statement = function
     | Bridge _ -> invalid_arg "standard library bridge must be a complete function body"
     | Fresh v ->
-        if boxed b v then (
+        if escaped b v then (
+          let value = load b v in
+          retain b v.ty value;
+          initialize_storage b v;
+          store b v value)
+        else if boxed b v then (
           let _, elem = array_type v.ty in
           instr b "call void @gc_fresh(ptr %s, i64 %d)" (slot v) (element_size (SliceTy elem)))
     | Assign (targets, rhs) ->
@@ -1008,9 +1092,10 @@ let rec statements b slots targets stmts =
         let prepare = function
           | None -> release b
           | Some (Slot v) -> fun (_, value) -> drop_slot b v; store b v value
-          | Some (FieldSlot (v,index)) ->
+          | Some (Place x) ->
+              let place = prepare_place b x in
               fun ((t,_) as value) ->
-                let addr = field_address b v.ty (slot v) index in
+                let addr = place () in
                 if managed t then release b (t,temp b "load %s, ptr %s" (llvm_type t) addr);
                 instr b "store %s, ptr %s" (typed value) addr
           | Some (SliceElement (x,index)) ->
@@ -1037,6 +1122,14 @@ let rec statements b slots targets stmts =
         let ptr = slice_address b x.ty value "0" and len = slice_len b value in
         instr b "call void @gc_clear(ptr %s, i64 %s, i64 %d)" ptr len (element_size x.ty);
         release b (x.ty,value)
+    | PlaceUpdate (x,op,rhs) ->
+        let place = prepare_place b x in
+        let y = expression b rhs in
+        let addr = place () in
+        let t = llvm_type x.ty in
+        let old = temp b "load %s, ptr %s" t addr in
+        let value = binary b op x.ty old rhs.ty y in
+        instr b "store %s %s, ptr %s" t value addr
     | SliceUpdate (base, index, op, rhs) ->
         let slice, finish = slice_access b base (scalar_leaf index && scalar_leaf rhs) in
         let i = evaluate_index b index in
@@ -1171,13 +1264,24 @@ let emit_function b fn =
   Buffer.add_string b.data "}\n"
 
 let emit ?(optimize=false) program =
-  let b = { optimize; viewed = viewed_arrays program; data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
+  let viewed,escaped = storage_uses program in
+  let b = { optimize; viewed; escaped; layouts=program.layouts;
+            drops=Hashtbl.create 8; data = Buffer.create 1024; entry = Buffer.create 128; code = Buffer.create 4096;
             serial = 0; current = ""; closed = true } in
   Buffer.add_string b.data prelude;
   List.iter (fun v ->
     bprintf b.data "%s = internal global %s zeroinitializer\n" (slot v) (storage b v)
   ) program.globals;
   List.iter (emit_function b) program.funcs;
+  Hashtbl.to_seq b.drops |> List.of_seq |> List.sort compare
+  |> List.iter (fun (ty,name) ->
+    Buffer.clear b.code;
+    bprintf b.code "\ndefine internal void %s(ptr %%cell) {\n" name;
+    start b "entry";
+    release b (ty,temp b "load %s, ptr %%cell" (llvm_type ty));
+    finish b "ret void";
+    Buffer.add_string b.code "}\n";
+    Buffer.add_buffer b.data b.code);
   Buffer.clear b.code;
   Buffer.add_string b.code "\ndefine i32 @main() {\n";
   start b "entry";

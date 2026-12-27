@@ -26,7 +26,7 @@ OPAM_HASH = "2548f0592abfa728432c85ef6d08bf97c295c1859ddca61876e33884336c130c"
 def check_archive(target, go):
     tools = [target / "bin/go.exe"] if go else [
         target / "mingw64/bin" / (name + ".exe")
-        for name in ("opt", "llc", "clang", "ld.lld", "gcc", "g++", "llvm-ar")]
+        for name in ("opt", "llc", "llvm-link", "clang", "ld.lld", "gcc", "g++", "llvm-ar")]
     for tool in tools:
         if not tool.is_file() or not tool.stat().st_size:
             raise RuntimeError(f"Incomplete toolchain. Move {target} aside and rerun setup. Missing {tool}.")

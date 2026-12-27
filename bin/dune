@@ -11,9 +11,14 @@
  (action (run %{env:GOCAML_CLANG=clang} --target=x86_64-w64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c %{deps} -o %{targets})))
 
 (rule
+ (targets runtime.bc)
+ (deps ../runtime/runtime.c)
+ (action (run %{env:GOCAML_CLANG=clang} -std=c11 -O2 -emit-llvm -c %{deps} -o %{targets})))
+
+(rule
  (targets runtime_data.ml)
- (deps runtime.o embed.py)
- (action (run %{env:GOCAML_PYTHON=python3} embed.py runtime.o %{targets})))
+ (deps runtime.o runtime.bc embed.py)
+ (action (run %{env:GOCAML_PYTHON=python3} embed.py runtime.o runtime.bc %{targets})))
 
 ; FlexDLL normally resolves -lgmp to the import library. Keep the static
 ; archive in its own search directory so the installed compiler needs no DLLs

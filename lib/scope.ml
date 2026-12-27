@@ -6,6 +6,7 @@ type signature = { symbol : string; inputs : I.typ list; outputs : I.typ list }
 type binding = Variable of I.var | Constant of Term.t | Function of signature | Alias of I.typ | Import of string
 type entry = {
   binding : binding Lazy.t;
+  nominal : int option;
   ident : ident;
   mutable used : bool;
   check_use : bool
@@ -15,6 +16,7 @@ type dependency = Global of int | Calls of string
 type control = { label : string option; start : loc; loop : bool }
 type context = {
   serial : int ref;
+  pointees : (int,I.typ Lazy.t) Hashtbl.t;
   literal : context -> Ast.func -> signature;
   outer : scope list;
   sources : (string,string * scope) Hashtbl.t;
@@ -37,10 +39,10 @@ let nested c = {c with scopes=new_scope () :: c.scopes}
 let current c = List.hd c.scopes
 let find c name = List.find_map (fun s -> Hashtbl.find_opt s name) c.scopes
 
-let define ?(check_use=false) scope id binding =
+let define ?nominal ?(check_use=false) scope id binding =
   if id.it <> "_" then (
     if Hashtbl.mem scope id.it then error id.at "%s redeclared in this block" id.it;
-    Hashtbl.add scope id.it { binding; ident=id; used=false; check_use })
+    Hashtbl.add scope id.it { binding; nominal; ident=id; used=false; check_use })
 
 let check_used scope =
   let first = Hashtbl.fold (fun _ e a ->

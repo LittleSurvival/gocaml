@@ -7,6 +7,7 @@ let round n a = (n+a-1)/a*a
 
 let rec size_align at ty =
   match underlying ty with
+  | Pointer _ | NamedPtr _ -> 8,8
   | Bool -> 1,1
   | String -> 16,8
   | SliceTy _ -> 24,8

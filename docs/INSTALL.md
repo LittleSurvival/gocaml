@@ -51,7 +51,7 @@ gocaml -O2 -o words.exe .\examples\stdlib.go
 | `.\build.cmd test-full` | 加入後端、ABI、官方程式、標準庫逐套件檢查及兩種最佳化的[完整驗證](verification/TESTING.md) |
 | `.\build.cmd clean` | 清除專案的 `_windows\`，已安裝的檔案不受影響 |
 
-工具鏈預設存放在 `%LOCALAPPDATA%\gocaml\toolchains`。若要變更位置，請在準備工具、建置和使用時設定相同的絕對路徑 `GOCAML_TOOLCHAINS`。安裝後編譯需要保留其中的 `winlibs`，或在 PATH 上提供相容的 `opt.exe`、`llc.exe`、`clang.exe`、`ld.lld.exe` 及 MinGW-w64 系統函式庫。產物本身可直接執行。只做 `--check` 無須 LLVM。
+工具鏈預設存放在 `%LOCALAPPDATA%\gocaml\toolchains`。若要變更位置，請在準備工具、建置和使用時設定相同的絕對路徑 `GOCAML_TOOLCHAINS`。安裝後編譯需要保留其中的 `winlibs`，或在 PATH 上提供相容的 `opt.exe`、`llc.exe`、`llvm-link.exe`、`clang.exe`、`ld.lld.exe` 及 MinGW-w64 系統函式庫。產物本身可直接執行。只做 `--check` 無須 LLVM。
 
 已準備原生工具鏈時可略過 `setup`。使用 MinGW 的 64 位元 OCaml switch、Dune 3、Zarith、Uucp、靜態 GMP、WinLibs（含 GCC、Clang、LLD、llvm-ar）及 Windows x64 Go 1.22.12。可用 `$env:GO122` 指定固定版本的 `bin` 目錄。詳細相容性見[已知限制](design/KNOWN_ISSUES.md)。
 
@@ -67,7 +67,7 @@ sudo apt-get install -y ocaml-nox ocaml-dune ocaml-findlib libzarith-ocaml-dev \
     libuucp-ocaml-dev llvm clang gcc libc6-dev make curl ca-certificates
 ```
 
-建置 SDK 需要 Linux 版 [Go 1.22.12](verification/TESTING.md#linux-x86-64)。Makefile 優先使用 `~/sdk/go1.22.12/bin/go`，也可以在目前 shell 的 `PATH` 準備這個版本。安裝後編譯 Go 程式需要 LLVM 18 的 `opt`、`llc`、`clang` 和系統連結器，無須保留 Go、OCaml 或專案目錄。
+建置 SDK 需要 Linux 版 [Go 1.22.12](verification/TESTING.md#linux-x86-64)。Makefile 優先使用 `~/sdk/go1.22.12/bin/go`，也可以在目前 shell 的 `PATH` 準備這個版本。安裝後編譯 Go 程式需要 LLVM 18 的 `opt`、`llc`、`llvm-link`、`clang` 和系統連結器，無須保留 Go、OCaml 或專案目錄。
 
 ### 選擇安裝範圍
 

@@ -10,6 +10,15 @@ let expect_error ?pos src =
          (match pos with None -> false | Some p -> p <> (at.line,at.column))
       then failwith (Diagnostic.format at msg ^ " in " ^ src)
 
+let () =
+  let literal s = "package main\nfunc main(){ _ = " ^ s ^ " }" in
+  let signed s = Result.is_ok (Parser.parse_all ~signed_literals:true "test.go" (literal s)) in
+  List.iter (fun s -> assert (signed s))
+    ["-9223372036854775808"; "9223372036854775807"; "-0x8000000000000000"];
+  List.iter (fun s -> assert (not (signed s)); ignore (parse (literal s)))
+    ["-9223372036854775809"; "9223372036854775808"; "0x8000000000000000";
+     "1 - 9223372036854775808"]
+
 let statements body =
   (List.hd (parse ("package p\nfunc f() {\n" ^ body ^ "\n}")).funcs).body
 
@@ -62,7 +71,7 @@ let () =
     [ ""; "x,y T"; "x T,y U"; "T,U"; "x ...T"; "...T"; "x T\n"; "x T,," ];
   List.iter (fun receiver ->
     match parse (method_decl receiver) with
-    | exception Diagnostic.Error (at, "pointer types are not supported") ->
+    | exception Diagnostic.Error (at, "pointer receivers are not supported") ->
         assert (at.line=2 && at.column=7 + String.index receiver '*')
     | _ -> failwith "expected an explicit diagnostic at the receiver pointer")
     [ "x *T"; "*T"; "(*T)"; "x ((*T))" ];

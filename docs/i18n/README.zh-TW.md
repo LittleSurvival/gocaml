@@ -151,7 +151,7 @@ func main() {
 | 平台 | 編譯時須保留的工具 | 物件檔 | 執行檔 |
 | --- | --- | --- | --- |
 | Windows x64 | `setup` 準備的 WinLibs，或 `PATH` 上相容的版本 | COFF（`a.obj`） | PE32+（`a.exe`） |
-| Linux x86-64 | LLVM 18（`opt`、`llc`、`clang`）和系統連結器 | ELF（`a.o`） | ELF（`a.out`） |
+| Linux x86-64 | LLVM 18（`opt`、`llc`、`llvm-link`、`clang`）和系統連結器 | ELF（`a.o`） | ELF（`a.out`） |
 
 編譯目標由建置環境決定。原生 Windows 版會產生 Windows 執行檔，WSL 版會產生 Linux 執行檔。目前尚未支援交叉編譯。
 
@@ -203,7 +203,7 @@ gocaml [-O0|-O2] [--check|--emit-llvm|-S|-c] [--package 匯入路徑=檔案.go].
 | `-O2` | 啟用 LLVM 標準 O2 管線 |
 | `--check` | 只做語法與型別檢查，可用於非 main 套件 |
 | `--emit-llvm` | 輸出驗證過的文字 LLVM IR |
-| `-S` | 輸出組合語言 |
+| `-S` | 輸出組合語言。僅使用原生執行期的程式可直接用 GCC 連結。 |
 | `-c` | 輸出可重定位物件檔 |
 | `--package 匯入路徑=檔案.go` | 以原始碼提供相依套件，每個檔案一次，可重複 |
 | `-o 路徑` | Windows 的執行檔預設為 `a.exe`，Linux 為 `a.out`。`-o -` 只適用於 `--emit-llvm` 與 `-S` |
@@ -237,7 +237,8 @@ gocaml -O2 examples/sieve.go
 | | 浮點 | 🚧 |
 | | 陣列、切片、map、結構 | 🚧 |
 | | 複數 | 🚧 |
-| | 自訂泛型、使用者定義介面、型別斷言、通用指標 | ❌ |
+| | 指向整數、布林、字串、結構與其他指標的原生指標 | 🚧 |
+| | 自訂泛型、使用者定義介面、型別斷言 | ❌ |
 | **函式** | 多值回傳、遞迴、值接收者的方法運算式 | ✅ |
 | | 方法（僅值接收者） | 🚧 |
 | | 函式常值（不可捕獲外層變數） | 🚧 |
@@ -297,9 +298,9 @@ flowchart LR
 | 語意分析 | `Sema`、`Scope`、`Expression`、`Statement`、`Term` | 建立作用域、型別檢查、用 Zarith 計算整數常量，降為具型別結構化 IR |
 | 型別消除 | `Erase`、`Verify` | 轉為機器表示，保留求值順序與副作用，驗證 IR 不變量 |
 | 程式碼生成 | `Llvm` | 產生文字 LLVM IR |
-| 最佳化與連結 | `opt`、`llc`、`clang` | 驗證 IR，指定 `-O2` 時執行最佳化，產生物件檔並連結執行期，視需要連結 SDK |
+| 最佳化與連結 | `opt`、`llvm-link`、`llc`、`clang` | 驗證 IR，指定 `-O2` 時執行最佳化。獨立組合語言輸出會包含原生執行期，執行檔則連結執行期與所需的 SDK。 |
 
-原生值使用單執行緒參照計數，標準庫物件由 Go 執行期管理。詳見[架構與記憶體管理](../design/ARCHITECTURE.md)與[技術決策](../design/DECISIONS.md)。
+原生字串與切片的儲存空間使用單執行緒參照計數。取址後可能離開作用域的區域變數和 `new` 配置的值會保留固定位址，直到程式結束。標準庫物件由 Go 執行期管理。詳見[架構與記憶體管理](../design/ARCHITECTURE.md)與[技術決策](../design/DECISIONS.md)。
 
 ## 🔧 從原始碼建置
 

@@ -6,6 +6,8 @@ import re
 import shutil
 import subprocess
 
+from standalone import check_assembly
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = ROOT / 'gocaml'
 
@@ -13,7 +15,7 @@ COMPILER = ROOT / 'gocaml'
 def check(work):
     tools = work / 'tools'
     tools.mkdir()
-    for name in ('opt', 'llc', 'clang', 'ld'):
+    for name in ('opt', 'llc', 'llvm-link', 'clang', 'ld', 'gcc', 'as'):
         (tools / name).symlink_to(shutil.which(name))
     env = dict(os.environ, PATH=str(tools))
     source = work / "測 試.go"
@@ -34,6 +36,7 @@ def check(work):
         result = command(path)
         assert (result.stdout, result.stderr) == (b'', b'result 42\n')
 
+    check_assembly(COMPILER, work, env)
     compile_go('--check')
     assert not (work / 'a.out').exists()
     compile_go()
@@ -66,7 +69,10 @@ def check(work):
     source.write_text('package lib\nfunc Twice(x int) int {return 2*x}', encoding='utf8')
     compile_go('--check')
     compile_go(ok=False)
-    for method, call in [('String', 'fmt.Println(T(3))'), ('Error', 'panic(T(3))')]:
+    for method, call in [('String', 'fmt.Println(T(3))'), ('Error', 'panic(T(3))'),
+                         ('String', 'fmt.Println(new(T))'),
+                         ('Error', 'fmt.Println(&struct{ X T }{})'),
+                         ('String', 'fmt.Println(struct{ X *T }{new(T)})')]:
         source.write_text('package main\nimport "fmt"\ntype T int\n'
                           f'func (T) {method}() string {{return "custom"}}\n'
                           f'func main(){{fmt.Println(T(3).{method}()); {call}}}', encoding='utf8')
