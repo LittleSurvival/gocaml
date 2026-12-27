@@ -37,8 +37,8 @@
  (enabled_if (<> %{os_type} Win32))
  (action (write-file link.sexp "()")))
 
-(executable
- (name main)
+(executables
+ (names main minigo)
  (link_deps (glob_files libgmp.a))
  (link_flags (:standard (:include link.sexp)))
  (libraries unix gocaml_core))

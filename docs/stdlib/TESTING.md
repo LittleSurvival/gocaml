@@ -27,7 +27,7 @@ Windows 上 Go 1.22.12 的內部連結器在同時匯入 162 個公開套件時�
 
 ```sh
 export PATH="$HOME/sdk/go1.22.12/bin:$PATH"
-make
+make all
 out=$(mktemp -d)
 python3 -B tests/stdlib.py --list
 python3 -B tests/stdlib.py --reference-only --link-imports

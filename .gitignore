@@ -4,6 +4,9 @@ _stdlib/
 .tools/
 gocaml
 gocaml.tmp
+/minigo
+/minigo.tmp
+/minigo.exe
 *.o
 *.cm[iox]
 *.cmxa

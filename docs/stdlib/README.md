@@ -16,7 +16,7 @@ Linux 使用 Makefile。
 
 ```sh
 export PATH="$HOME/sdk/go1.22.12/bin:$PATH"
-make -j2
+make -j2 all
 ./gocaml -O2 -o /tmp/words examples/stdlib.go
 /tmp/words
 ```

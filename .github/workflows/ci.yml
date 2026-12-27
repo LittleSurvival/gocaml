@@ -16,6 +16,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ocaml-nox ocaml-findlib ocaml-dune libzarith-ocaml-dev libuucp-ocaml-dev llvm clang gcc libc6-dev make time
+      - name: Build the default Mini Go target without Go or the SDK
+        run: |
+          PATH=/usr/bin:/bin make GO122=/nonexistent
+          test -x ./minigo
+          test ! -d _stdlib
       - name: Build and compare with Go
         run: |
           go version

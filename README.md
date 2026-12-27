@@ -9,7 +9,7 @@
 <p><b>An ahead-of-time Go 1.22 compiler written in OCaml, producing native x86-64 executables for Windows and Linux</b></p>
 
 <p>
-    <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
+    <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=minigo&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
     <img src="https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22">
     <img src="https://img.shields.io/badge/OCaml-4.14%20%7C%205.3-EC6813?style=flat-square&logo=ocaml&logoColor=white" alt="OCaml 4.14 and 5.3">
     <img src="https://img.shields.io/badge/LLVM-18%20%7C%2019-262D3A?style=flat-square&logo=llvm&logoColor=white" alt="LLVM 18 and 19">
@@ -38,6 +38,25 @@ gocaml compiles Go source to native code through LLVM. Its OCaml front end parse
 
 > [!WARNING]
 > gocaml is experimental and implements a [subset of Go 1.22](#-language-support). Features such as goroutines, user-defined generics, and automatic `go.mod` loading are still missing. Check the [known limitations](docs/design/KNOWN_ISSUES.md) before trying an existing project.
+
+## Mini Go
+
+Run `make` in the repository root to build `./minigo` for the course. Use the [Linux build packages](#linux-x86-64) listed below. You can skip Go and the SDK. On [Windows](#windows-x64), run `.\build.cmd minigo` after setup to build `.\minigo.exe`.
+
+Pass one `.go` file and at most one option. For example, if your program is `file.go`, run these commands on Linux.
+
+```sh
+make
+./minigo --parse-only file.go
+./minigo --type-only file.go
+./minigo file.go
+gcc file.s -o file
+./file
+```
+
+`--parse-only` stops after parsing. `--type-only` also checks types. Both return 0 on success and leave any existing assembly untouched. A source error returns 1 and prints the location and message on separate lines. `--debug` prints LLVM IR to standard error and still writes `file.s` next to `file.go`.
+
+Run `make test-minigo` to check the CLI and GCC linking. For multi-file builds, SDK packages or other output formats, build `gocaml` with `make all`.
 
 ## 🚀 Quick start
 
@@ -308,7 +327,8 @@ For a local build, complete the toolchain setup in [Quick start](#-quick-start),
 
 | Task | Windows x64 | Linux x86-64 |
 | --- | --- | --- |
-| Build the compiler and SDK | `.\build.cmd` | `make -j2` |
+| Build Mini Go | `.\build.cmd minigo` | `make` |
+| Build the compiler and SDK | `.\build.cmd` | `make -j2 all` |
 | Build the compiler alone, without Go | `.\build.cmd core` | `make core` |
 | Build the SDK alone | `.\build.cmd stdlib` | `make stdlib` |
 | Check the local compiler | `.\_windows\bin\gocaml.exe --version` | `./gocaml --version` |
@@ -323,6 +343,7 @@ The tested toolchains use OCaml 5.3 and LLVM 19 on Windows, OCaml 4.14 and LLVM 
 
 | Task | Windows x64 | Linux x86-64 |
 | --- | --- | --- |
+| Mini Go CLI | `.\build.cmd test-minigo` | `make test-minigo` |
 | Quick check | `.\build.cmd test` | `make test` |
 | Installation | Included in `.\build.cmd test` | `make test-install` |
 | Standard library | Selected packages in `test`, every package in `test-full` | `make test-stdlib` |

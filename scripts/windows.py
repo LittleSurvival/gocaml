@@ -63,6 +63,17 @@ def dune(action, *targets):
     run(*command, env=env)
 
 
+def minigo(*, test=False):
+    dune("build", "bin/minigo.exe")
+    with TemporaryDirectory(dir=OUT) as temp:
+        staged = Path(temp) / "minigo.exe"
+        shutil.copyfile(DUNE_DIR / "default/bin/minigo.exe", staged)
+        staged.replace(ROOT / staged.name)
+    print(f"Built {ROOT / 'minigo.exe'}", flush=True)
+    if test:
+        run(sys.executable, "-X", "utf8", "integration/minigo_cli.py", ROOT / "minigo.exe")
+
+
 def core():
     dune("build", "bin/main.exe")
     exe = DUNE_DIR / "default/bin/main.exe"
@@ -165,6 +176,7 @@ def tests(full):
     def test(script, *args):
         run(sys.executable, "-X", "utf8", script, *args, env=env)
 
+    minigo(test=True)
     test("integration/windows.py")
     test("integration/windows_paths.py")
     test("tests/windows.py")
@@ -205,8 +217,8 @@ def retry_readonly(function, path, error):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, prog="build.cmd")
-    actions = ("setup", "setup-system", "build", "core", "stdlib", "install", "install-system", "uninstall",
-               "uninstall-system", "test", "test-full", "clean")
+    actions = ("setup", "setup-system", "build", "core", "minigo", "stdlib", "install", "install-system", "uninstall",
+               "uninstall-system", "test-minigo", "test", "test-full", "clean")
     parser.add_argument("action", choices=actions, nargs="?", default="build")
     parser.add_argument("--prefix", type=Path, help="custom installation root, leaves PATH unchanged")
     parser.add_argument("--no-build", action="store_true", help="install existing _windows/bin outputs")
@@ -221,6 +233,7 @@ def main():
     if OUT.resolve() != OUT:
         raise RuntimeError(f"Refusing to follow redirected Windows output directory: {OUT}")
     if action == "clean":
+        (ROOT / "minigo.exe").unlink(missing_ok=True)
         if OUT.exists():
             shutil.rmtree(OUT, onerror=retry_readonly)
         return
@@ -238,6 +251,9 @@ def main():
     if not args.no_build and not action.startswith("uninstall"):
         from setup_windows import activate
         activate()
+        if action in ("minigo", "test-minigo"):
+            minigo(test=action == "test-minigo")
+            return
         if action != "stdlib":
             core()
         if action.startswith("test"):

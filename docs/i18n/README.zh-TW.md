@@ -9,7 +9,7 @@
 <p><b>以 OCaml 撰寫的 Go 1.22 AOT 編譯器，產生 Windows 和 Linux 的 x86-64 原生執行檔</b></p>
 
 <p>
-    <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
+    <a href="https://github.com/LittleSurvival/gocaml/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LittleSurvival/gocaml/ci.yml?branch=minigo&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
     <img src="https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22">
     <img src="https://img.shields.io/badge/OCaml-4.14%20%7C%205.3-EC6813?style=flat-square&logo=ocaml&logoColor=white" alt="OCaml 4.14 and 5.3">
     <img src="https://img.shields.io/badge/LLVM-18%20%7C%2019-262D3A?style=flat-square&logo=llvm&logoColor=white" alt="LLVM 18 and 19">
@@ -38,6 +38,25 @@ gocaml 以 OCaml 實作編譯器前端，負責解析 Go 原始碼、檢查型�
 
 > [!WARNING]
 > gocaml 仍在實驗階段，目前只實作了 [Go 1.22 的部分功能](#-支援狀態)，尚未支援 goroutine、自訂泛型或自動載入 `go.mod`。嘗試編譯現有專案前，請先查看[已知限制](../design/KNOWN_ISSUES.md)。
+
+## Mini Go
+
+在專案根目錄執行 `make` 即可產生課程用的 `./minigo`。安裝下方列出的 [Linux 建置套件](#linux-x86-64)即可，無須 Go 或 SDK。在 [Windows](#windows-x64) 完成工具設定後，執行 `.\build.cmd minigo` 會產生 `.\minigo.exe`。
+
+每次輸入一個 `.go` 檔案，最多加一個選項。以 `file.go` 為例，在 Linux 執行下列命令。
+
+```sh
+make
+./minigo --parse-only file.go
+./minigo --type-only file.go
+./minigo file.go
+gcc file.s -o file
+./file
+```
+
+`--parse-only` 只檢查語法，`--type-only` 會再檢查型別。兩者成功時回傳 0，並保留既有的組合語言檔案。原始碼有錯誤時回傳 1，分兩行顯示位置和原因。`--debug` 會把 LLVM IR 寫到標準錯誤，並在 `file.go` 旁產生 `file.s`。
+
+執行 `make test-minigo` 可驗證命令列和 GCC 連結。若需編譯多個檔案、使用 SDK 套件或輸出其他格式，請用 `make all` 建置 `gocaml`。
 
 ## 🚀 快速開始
 
@@ -308,7 +327,8 @@ flowchart LR
 
 | 工作 | Windows x64 | Linux x86-64 |
 | --- | --- | --- |
-| 建置編譯器與 SDK | `.\build.cmd` | `make -j2` |
+| 建置 Mini Go | `.\build.cmd minigo` | `make` |
+| 建置編譯器與 SDK | `.\build.cmd` | `make -j2 all` |
 | 只建置編譯器，無須 Go | `.\build.cmd core` | `make core` |
 | 只建置 SDK | `.\build.cmd stdlib` | `make stdlib` |
 | 確認專案內的編譯器版本 | `.\_windows\bin\gocaml.exe --version` | `./gocaml --version` |
@@ -323,6 +343,7 @@ Windows 驗證環境使用 OCaml 5.3 和 LLVM 19，Linux 使用 OCaml 4.14 和 L
 
 | 工作 | Windows x64 | Linux x86-64 |
 | --- | --- | --- |
+| Mini Go CLI | `.\build.cmd test-minigo` | `make test-minigo` |
 | 快速檢查 | `.\build.cmd test` | `make test` |
 | 安裝 | 包含在 `.\build.cmd test` | `make test-install` |
 | 標準庫 | `test` 檢查部分套件，`test-full` 檢查全部套件 | `make test-stdlib` |

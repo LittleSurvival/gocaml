@@ -6,8 +6,28 @@ endif
 PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 
-.PHONY: all core stdlib install uninstall install-system uninstall-system test test-stdlib test-install check clean bench
+.DEFAULT_GOAL := minigo
+
+.PHONY: minigo test-minigo all core stdlib install uninstall install-system uninstall-system test test-stdlib test-install check clean bench
 all: core stdlib
+
+# The course entry point only needs the native compiler and embedded runtime.
+ifeq ($(OS),Windows_NT)
+minigo test-minigo clean:
+	python -X utf8 scripts/windows.py $@
+else
+minigo:
+	dune build bin/minigo.exe
+	install -m 755 _build/default/bin/minigo.exe minigo.tmp
+	mv -f minigo.tmp minigo
+
+test-minigo: minigo
+	python3 integration/minigo_cli.py ./minigo
+
+clean:
+	dune clean
+	rm -f minigo minigo.tmp gocaml _stdlib/libgocamlstd.a _stdlib/catalog.tsv _stdlib/catalog-cgo.tsv _stdlib/exports.go _stdlib/bridge.go _stdlib/libgocamlstd.tmp.h
+endif
 
 core:
 	dune build bin/main.exe
@@ -51,6 +71,7 @@ test-stdlib: all
 	python3 tests/stdlib_report.py
 
 check: all
+	$(MAKE) test-minigo
 	dune runtest
 	python3 integration/cli.py
 	sh tests_frontend/differential.sh
@@ -62,7 +83,3 @@ test: check
 
 bench: all
 	python3 bench/run.py --repeats 3 --jobs 2
-
-clean:
-	dune clean
-	rm -f gocaml _stdlib/libgocamlstd.a _stdlib/catalog.tsv _stdlib/catalog-cgo.tsv _stdlib/exports.go _stdlib/bridge.go _stdlib/libgocamlstd.tmp.h

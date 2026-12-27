@@ -40,6 +40,10 @@ echo "4fa4f869b0f7fc6bb1eb2660e74657fbf04cdd290b5aef905585c86051b34d43  $d/go.tg
 go version
 ```
 
+## Mini Go
+
+Linux 執行 `make test-minigo`。Windows 執行 `.\build.cmd test-minigo`。[命令列測試](../../integration/minigo_cli.py) 會隔離 Go 和 SDK，驗證參數、分階段檢查、有號整數邊界、兩行診斷、退出碼、中文路徑及出錯時保留既有的組合語言檔案。預設與 `--debug` 的輸出都會交給 GCC 連結並執行，Linux 另測 `-no-pie`。
+
 ## 原生指標與組合語言
 
 `make test` 與 `.\build.cmd test-full` 會比對 [pointer_cells.go](../../tests_backend/pointer_cells.go) 的輸出，涵蓋跨函式取址、巢狀欄位、循環、平行指派和迴圈中變數的位址。Linux 也會在 AddressSanitizer 下執行產物。

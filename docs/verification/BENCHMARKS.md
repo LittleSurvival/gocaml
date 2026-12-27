@@ -36,7 +36,7 @@
 
 ```sh
 export PATH="$HOME/sdk/go1.22.12/bin:$PATH"
-make
+make all
 python3 bench/run.py --repeats 5 --jobs 2 --json /tmp/gocaml-bench.json
 ```
 
@@ -64,7 +64,7 @@ python3 bench/run.py --repeats 5 --jobs 2 --json /tmp/gocaml-bench.json
 before=$(mktemp -d)
 git archive e8c4b2e | tar -xf - -C "$before"
 make -C "$before"
-make
+make all
 python3 bench/ownership.py --compiler "$before/gocaml" ./gocaml --repeats 31
 ```
 
