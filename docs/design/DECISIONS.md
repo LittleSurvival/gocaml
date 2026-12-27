@@ -4,6 +4,7 @@
 
 - 依 [Microsoft x64 呼叫慣例](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) 設定 LLVM triple。以同個 C 執行期的 Clang IR 與生成宣告核對 ABI。COFF 下由入口明確傳入釘選函式，核心程式可完全離開 SDK。
 - Windows 連結參考 [Go 1.22.12 的 c-archive 測試](https://github.com/golang/go/blob/go1.22.12/src/cmd/cgo/internal/testcarchive/carchive_test.go)，加入 `ntdll`、`ws2_32`、`winmm`。實測完整 SDK 另需 `synchronization`。選用 [LLD](https://lld.llvm.org/windows_support.html)，因 GNU ld.bfd 在非系統字碼頁檔名會遺失字元。固定 PE 輸出 basename、關閉連結時間戳、以 llvm-ar 封裝，驗證不同路徑及重複建置結果。
+- 在 Windows 上，OCaml 5.3 的 `Sys.file_exists` 透過 C 執行期查詢檔案，`Unix.stat` 則從檔案控制代碼取得磁碟區和檔案識別碼。為避免不同查詢對長路徑的判斷不一致，輸出保護直接使用一次 `Unix.stat` 的結果。[路徑測試](../../integration/windows_paths.py)涵蓋大小寫、尾端空格與句點、硬連結，以及重複輸入。
 - 依 [Windows 路徑限制](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)，接近限制的輸出目錄在建立暫存檔前轉成延伸絕對路徑。依 [Windows 堆疊保留機制](https://learn.microsoft.com/en-us/windows/win32/procthread/thread-stack-size)，調高執行檔的保留量到 8 MiB，實測 71 層各含 4096 個 int 的陣列呼叫在預設 1 MiB 下會溢位。
 - [WriteConsoleW](https://learn.microsoft.com/en-us/windows/console/writeconsole) 處理互動主控台，重導時用 binary mode，保留 UTF-8、非法位元組、NUL 和 LF。以獨立原生主控台及管線核對。
 - 使用 [Windows 原生 opam](https://ocaml.org/docs/ocaml-on-windows) 建置 OCaml 和相依套件，MinGW 靜態 GMP 讓編譯器不依賴開發環境 DLL。選用 [WinLibs](https://github.com/brechtsanders/winlibs_mingw/releases/tag/14.2.0posix-12.0.0-ucrt-r3) 同時提供 LLVM 工具、LLD 與 cgo 所需的 GNU 相容環境。下載位置、版本與 SHA-256 見 [setup_windows.py](../../scripts/setup_windows.py)。

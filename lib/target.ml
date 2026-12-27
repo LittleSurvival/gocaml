@@ -61,6 +61,16 @@ let path name =
       join ({|\\?\|} ^ drive ^ "\\") rest
   | _ -> full
 
+(* On Windows Sys.file_exists uses the CRT, which may reject a long path
+   that the native file API can open. Unix.stat queries the file handle
+   and returns the volume and file ID used for input protection. *)
+let stat_opt file =
+  try Some (Unix.stat file) with
+  | Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR),_,_) -> None
+
+let file_exists file =
+  if Sys.win32 then Option.is_some (stat_opt file) else Sys.file_exists file
+
 let tools =
   lazy (
     let cache = match Sys.getenv_opt "GOCAML_TOOLCHAINS" with
@@ -85,6 +95,6 @@ let tool name =
   match List.find_map (fun dir ->
     if not (absolute dir) then None else
     let candidate = path (Filename.concat dir exe) in
-    if Sys.file_exists candidate then Some candidate else None) (Lazy.force tools) with
+    if file_exists candidate then Some candidate else None) (Lazy.force tools) with
   | Some path -> path
   | None -> failwith (exe ^ " missing (run build.cmd setup or add WinLibs to PATH)")

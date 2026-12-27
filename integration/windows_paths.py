@@ -87,9 +87,16 @@ def check(work):
         compile_go(source, "-o", target)
         require(extended(target).read_bytes() == expected, "wrong long-path result")
         require(not list(extended(directory).glob("*.part*")), directory, "partial output")
-    for alias in (str(source).upper(), str(source) + ". "):
+    # Long paths must retain the same identity through distinct names,
+    # including a hard link that cannot be detected by comparing strings.
+    linked = deep / "second name.go"
+    os.link(extended(source), extended(linked))
+    for alias in (str(source).upper(), str(source) + ". ", str(linked)):
         error = compile_go(source, "-o", alias, fail=True)
         require(b"overwrite an input" in error.stderr and extended(source).read_bytes() == PROGRAM, error)
+        error = compile_go("--check", source, alias, fail=True)
+        require(b"duplicate input" in error.stderr, error)
+    require(extended(source).samefile(extended(linked)), "input hard link replaced")
 
     src.write_bytes(LIBRARY)
     compile_go(src, "-o", output)

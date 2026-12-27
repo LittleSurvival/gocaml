@@ -59,7 +59,7 @@ let staged_output dir f =
     Unix.mkdir subdir 0o700;
     let exe = Filename.concat subdir "program.exe" in
     Fun.protect ~finally:(fun () ->
-      if Sys.file_exists exe then Sys.remove exe;
+      if Target.file_exists exe then Sys.remove exe;
       Unix.rmdir subdir) (fun () -> f exe))
 
 let target () =
@@ -72,8 +72,7 @@ let target () =
 
 (* Windows accepts different spellings for the same file. Also protect
    package sources and hard links before replacing any existing output. *)
-let identity path =
-  let s = Unix.stat path in
+let identity path (s:Unix.stats) =
   if s.st_ino <> 0 then `Id (s.st_dev,s.st_ino)
   else `Path (Unix.realpath path)
 
@@ -81,17 +80,19 @@ let emit inputs (program:Ir.program) =
   let needs_std = Ir.needs_std program in
   let libraries = if needs_std && !mode=Executable then (
     let archive = Catalog.archive () in
-    if not (Sys.file_exists archive) then
+    if not (Target.file_exists archive) then
       failwith ("standard library missing (run " ^ Target.build_sdk ^ ")");
     archive :: Target.sdk_libraries) else [] in
   let out = target () in
   let stream = out="-" && (!mode=Llvm || !mode=Assembly) in
   if out="-" && not stream then failwith "-o - requires --emit-llvm or -S";
   let out = if stream then out else Target.path out in
-  if not stream && Sys.file_exists out then (
-    if Hashtbl.mem inputs (identity out) then
-      failwith "output would overwrite an input file";
-    if (Unix.stat out).st_kind <> Unix.S_REG then failwith "output must be a regular file");
+  if not stream then
+    Option.iter (fun (stat:Unix.stats) ->
+      if Hashtbl.mem inputs (identity out stat) then
+        failwith "output would overwrite an input file";
+      if stat.st_kind <> Unix.S_REG then failwith "output must be a regular file")
+      (Target.stat_opt out);
   let dir = if stream then Filename.get_temp_dir_name () else Filename.dirname out in
   staged_output dir (fun output ->
     temporary ".ll" (fun source ->
@@ -138,7 +139,7 @@ let compile () =
   let seen = Hashtbl.create 16 in
   let parse file =
     let native = Target.path file in
-    let path = identity native in
+    let path = identity native (Unix.stat native) in
     if Hashtbl.mem seen path then
       Diagnostic.error {file;line=1;column=1} "duplicate input file";
     Hashtbl.add seen path ();

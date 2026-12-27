@@ -71,10 +71,10 @@ let read_catalog () =
             failwith (Printf.sprintf "%s:%d: malformed Go standard library catalog entry" path n));
           lines (n+1) in
     lines 1) in
-  if Sys.file_exists (manifest ()) then (
+  if Target.file_exists (manifest ()) then (
     read (manifest ());
     let extra = Filename.concat (directory ()) "catalog-cgo.tsv" in
-    if Sys.getenv_opt "CGO_ENABLED"=Some "1" && Sys.file_exists extra then read extra;
+    if Sys.getenv_opt "CGO_ENABLED"=Some "1" && Target.file_exists extra then read extra;
     check_target t.constants);
   t
 
@@ -84,7 +84,7 @@ let package at path =
   if path="fmt" then "fmt" else
   match Hashtbl.find_opt (get ()).packages path with
   | Some id -> id
-  | None when not (Sys.file_exists (manifest ())) ->
+  | None when not (Target.file_exists (manifest ())) ->
       error at "standard library unavailable for %S (run %s)" path Target.build_sdk
   | None -> error at "unsupported or inaccessible import %S" path
 
