@@ -13,7 +13,7 @@ Windows x64 產生原生 PE32+ 執行檔。Linux x86-64 和 WSL Ubuntu 產生 EL
 
 首次 `setup` 會下載並核對 [opam 2.6.1](https://github.com/ocaml/opam/releases/tag/2.6.1)、[Go 1.22.12](https://go.dev/dl/#go1.22.12) 和 [WinLibs GCC 14.2.0 與 LLVM 19.1.7](https://github.com/brechtsanders/winlibs_mingw/releases/tag/14.2.0posix-12.0.0-ucrt-r3) 的 SHA-256，再由 opam 建置 OCaml 5.3.0、Dune、Zarith 和 Uucp。請預留數 GB 磁碟空間與下載時間。
 
-opam 的私有 Cygwin 環境只在建置時使用。若工具目錄含空格，opam 會將套件檔案重新導向磁碟機根目錄下的 `opamroot` 子目錄；可設定不含空格的 `GOCAML_TOOLCHAINS` 絕對路徑，自行選擇工具存放位置。
+建立 opam switch 和安裝套件時，建置腳本會優先使用 opam 私有 Cygwin 的 shell，避免 Git Bash 選錯 MinGW 路徑。這項設定只影響建置子程序。若工具目錄含空格，opam 會將套件檔案重新導向磁碟機根目錄下的 `opamroot` 子目錄。若要自行選擇工具存放位置，請將 `GOCAML_TOOLCHAINS` 設為不含空格的絕對路徑。
 
 `install` 會建置編譯器及 SDK，然後將安裝目錄的 `bin` 加入使用者 PATH。重新開啟終端機後即可從任意目錄呼叫。若之前設定過同名 WSL 函式，請先用 `Get-Command gocaml -All` 確認命令來源，必要時移除自己在 `$PROFILE` 裡的舊函式。
 

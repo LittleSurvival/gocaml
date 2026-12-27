@@ -98,8 +98,17 @@ def setup():
         subprocess.run([OPAM, *args], env=env, cwd=CACHE, check=True)
 
     if not (opam_store() / "config").exists():
+        # opam requires --git-location to exclude Bash. Git is already
+        # available on PATH when the runner exposes Git/bin directly.
+        git_dir = Path(git).parent
+        git_option = ("--no-git-location" if (git_dir / "bash.exe").is_file()
+                      else "--git-location=" + str(git_dir))
         opam("init", "-yn", "--bare", "--cygwin-internal-install",
-             "--git-location=" + str(Path(git).parent), "default", "https://opam.ocaml.org")
+             git_option, "default", "https://opam.ocaml.org")
+    # Git Bash also provides sh.exe. Its /usr/bin does not contain the
+    # MinGW compiler installed by opam's private Cygwin during switch setup.
+    cygwin = opam_store() / ".cygwin/root/bin"
+    env["PATH"] = str(cygwin) + os.pathsep + env["PATH"]
     if not (opam_store() / SWITCH / ".opam-switch/switch-config").exists():
         opam("switch", "create", SWITCH, "ocaml-base-compiler.5.3.0", "-y")
     opam("install", "--switch=" + SWITCH, "-y", "ocaml-base-compiler.5.3.0",

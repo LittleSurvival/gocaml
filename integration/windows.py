@@ -276,6 +276,29 @@ def opam_test(work):
         setup.activate()
         require(os.environ["OPAMROOT"] == str(store), "redirected opam switch was lost")
 
+    # Hosted Windows runners also put Git Bash on PATH. Verify that opam
+    # sees its own /usr/bin during switch creation and package installation.
+    cygwin = store / ".cygwin/root/bin"
+    cygwin.mkdir(parents=True)
+    (cygwin / "sh.exe").touch()
+    git = work / "Git/bin"
+    git.mkdir(parents=True)
+    for name in ("git.exe", "bash.exe", "sh.exe"):
+        (git / name).touch()
+    with (patch.object(setup, "OPAMROOT", root), patch.object(setup, "CACHE", work),
+          patch.object(setup, "fetch"), patch.object(setup.subprocess, "run") as run_opam,
+          patch.dict(os.environ, PATH=str(git))):
+        setup.setup()
+        calls = run_opam.call_args_list
+        require([call.args[0][1] for call in calls] == ["init", "switch", "install"],
+                "unexpected opam commands")
+        require("--no-git-location" in calls[0].args[0], "registered Git Bash with opam")
+        for call in calls[1:]:
+            path = call.kwargs["env"]["PATH"]
+            require(Path(shutil.which("sh.exe", path=path)) == cygwin / "sh.exe",
+                    "Git Bash took precedence over opam Cygwin")
+        require(os.environ["PATH"] == str(git), "setup changed the caller's PATH")
+
 
 def path_test(work):
     # Use the real installation code in both scopes but never open a real
