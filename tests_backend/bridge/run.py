@@ -29,7 +29,7 @@ def test(work):
     for name in files:
         copy(ROOT / "lib" / name, work)
     copy(HERE / "program.ml", work)
-    invoke("ocamlfind", "ocamlopt", "-package", "zarith", "-linkpkg",
+    invoke("ocamlfind", "ocamlopt", "-package", "unix,zarith", "-linkpkg",
            *files, "program.ml", "-o", "generate")
     sanitizer = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     invoke("gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
